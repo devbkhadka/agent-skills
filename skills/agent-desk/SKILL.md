@@ -14,7 +14,7 @@ Words have one meaning here: a **Workstream** is the unit of work (usually `<rep
 the user (kind `question` or `risk`), a **Reply** is the user's response (`answer` or `clarify`), and a
 **Detail** is text you add to the same Ask after a `clarify`.
 
-Artifact review uses its own words, never Reply or Detail. An **Artifact** is a markdown file you
+Artifact review uses its own words, never Reply or Detail. An **Artifact** is a markdown or HTML file you
 submit for review, identified by `art_<n>`. A **Revision** is one immutable snapshot of it, taken
 each time you submit. A **Thread** is a conversation anchored to a line range of one Revision (or to
 the whole Artifact), `thr_<n>`. A **Comment** is one message in a Thread, from `user` or `agent`. A
@@ -139,6 +139,24 @@ its content.
 agent-desk submit dev-plans/foo/PLAN.md --title "Rollout plan" --kind plan
 ```
 
+**HTML Artifacts.** Submit an `.html` or `.htm` file the same way, for a result best seen as a page,
+such as an e2e test recording with its video, the steps and the outcome:
+
+```bash
+agent-desk submit e2e/checkout/report.html --kind test-flow
+```
+
+- Put the video and images in the same folder as the HTML (or a subfolder) and reference them
+  relatively: `<video src="clip.webm" controls>`, `<img src="media/shot.png">`. Served types: mp4,
+  webm, mov, png, jpg, jpeg, gif, webp and css. Absolute paths, `..`, SVG and other HTML files do
+  not load.
+- Scripts never run: the page is shown in a sandbox, so write the steps and outcome as plain HTML.
+- Only the HTML is stored per Revision; the files beside it are read live, so keep them in place
+  until the Review arrives.
+- The title is the `<title>`, else the first `<h1>`, else the file name.
+- Every Comment on an HTML Artifact is on the whole Artifact (`thr_<n> (whole artifact)` in the
+  Comment block); there are no line ranges. Act on it as for markdown.
+
 The first line is `art_<n> r<N> to_review`, with ` (new)` for a new Artifact or ` (unchanged)` when
 the content is identical (no new Revision). Then the call waits for a Review. It exits:
 
@@ -149,7 +167,7 @@ the content is identical (no new Revision). Then the call waits for a Review. It
 | 5 | clarify | stdout is the Comment block with `: clarify` in its header. Answer each Thread with `agent-desk comment thr_<n> "answer"`; no new Revision needed (see below). |
 | 2 | timed out, still waiting | The Artifact stays open. Run `agent-desk reviews art_<n> --wait` right away (the id is in the message). Never re-submit to keep waiting. |
 | 4 | withdrawn or closed | The user withdrew the Artifact, or closed its Workstream. No Review is coming. Continue without it. |
-| 1 | error | Read the one-line reason. Not `.md` or `.markdown`, over 1 MB, not UTF-8, or unknown Session (run `agent-desk start`). `a newer agent-desk reviews ... took over` means another call holds the wait; do not re-run this one. |
+| 1 | error | Read the one-line reason. Not `.md`, `.markdown`, `.html` or `.htm`, over 1 MB, not UTF-8, or unknown Session (run `agent-desk start`). `a newer agent-desk reviews ... took over` means another call holds the wait; do not re-run this one. |
 
 The Comment block names each Thread with its id, line range and state, then the quoted lines it is
 about, then the user's text:
