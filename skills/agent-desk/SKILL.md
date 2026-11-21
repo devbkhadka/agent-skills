@@ -18,8 +18,8 @@ Artifact review uses its own words, never Reply or Detail. An **Artifact** is a 
 submit for review, identified by `art_<n>`. A **Revision** is one immutable snapshot of it, taken
 each time you submit. A **Thread** is a conversation anchored to a line range of one Revision (or to
 the whole Artifact), `thr_<n>`. A **Comment** is one message in a Thread, from `user` or `agent`. A
-**Review** is the user's submission of their Comments on an Artifact, with a verdict: `approve` or
-`changes`.
+**Review** is the user's submission of their Comments on an Artifact, with a verdict: `approve`,
+`changes`, or `clarify` (the user wants answers before judging the Artifact).
 
 ## Commands
 
@@ -146,6 +146,7 @@ the content is identical (no new Revision). Then the call waits for a Review. It
 | :-- | :-- | :-- |
 | 0 | approved | stdout is `approved art_<n> rev <N>` plus any non-blocking Comments. Carry on. |
 | 3 | changes requested | stdout is the Comment block (below). Act on it, then submit again. |
+| 5 | clarify | stdout is the Comment block with `: clarify` in its header. Answer each Thread with `agent-desk comment thr_<n> "answer"`; no new Revision needed (see below). |
 | 2 | timed out, still waiting | The Artifact stays open. Run `agent-desk reviews art_<n> --wait` right away (the id is in the message). Never re-submit to keep waiting. |
 | 4 | withdrawn or closed | The user withdrew the Artifact, or closed its Workstream. No Review is coming. Continue without it. |
 | 1 | error | Read the one-line reason. Not `.md` or `.markdown`, over 1 MB, not UTF-8, or unknown Session (run `agent-desk start`). `a newer agent-desk reviews ... took over` means another call holds the wait; do not re-run this one. |
@@ -171,6 +172,16 @@ Act on each Thread in one of three ways:
 - **Ask back.** `agent-desk comment thr_7 "Does staging have a slot?" --wait` keeps the Thread open
   and waits for the user's answer. Exit 0 prints their text; exit 4 means they resolved the Thread;
   exit 2 means run `agent-desk comment thr_7 --wait` again.
+
+**A `clarify` Review (exit 5).** The user wants answers, not edits. The header line ends in
+`: clarify`, the next line repeats how to answer, and each Comment the user wants answered is printed
+as `question: <text>` instead of `user: <text>`. Answer every such Thread with
+`agent-desk comment thr_<n> "answer"`. Do not add `--resolve` and do not submit a new Revision: an
+open answer sends the Artifact back to the user (`to_review`), while a resolving one leaves it with
+you. Then wait for the next Review with `agent-desk reviews art_<n> --wait`.
+
+When one wait delivers several Reviews, it exits 3 if any is `changes`, else 5 if any is `clarify`,
+else 0. Handle every block it printed.
 
 Resolving every Thread does not approve the Artifact. Only the user approves. Review traffic is never a **Reply** or a **Detail**; those belong to Asks only.
 

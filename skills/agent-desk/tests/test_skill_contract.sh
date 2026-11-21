@@ -4,7 +4,7 @@
 # Static checks (always): frontmatter, every command of the agent-desk CLI surface, the closed exit-code
 # set 0-4 with each code's next step, per-agent long-command guidance, Session id resolution, carried-over
 # open Asks, Workstream-wide inbox, bulk withdraw, Artifact Review (submit/reviews/comment surface and
-# exit codes), and the exact domain vocabulary (no synonyms).
+# exit codes, including the clarify verdict's exit 5), and the exact domain vocabulary (no synonyms).
 #
 # Drift check (when a CLI is available): set AGENT_DESK_CLI to the CLI entry (e.g.
 # ~/projects/tools/agent-desk/dist/delivery/cli/main.js), or have `agent-desk` on PATH. The CLI's usage
@@ -101,11 +101,14 @@ sed -n '/^## 1\. Start a Session/,/^## 2\./p' <<<"$SKILL" | grep -qF 'unreceived
 REVIEW_SECTION="$(sed -n '/^## 7\. Submit an Artifact for review/,/^## Setup/p' <<<"$SKILL")"
 REVIEW_EXIT_ROWS="$(grep -E '^\| [0-9] \|' <<<"$REVIEW_SECTION")"
 review_codes="$(sed -E 's/^\| ([0-9]) \|.*/\1/' <<<"$REVIEW_EXIT_ROWS" | tr '\n' ' ')"
-[ "$review_codes" = "0 3 2 4 1 " ] || fail "submit exit codes: table rows are '${review_codes}', expected exactly 0 3 2 4 1"
+[ "$review_codes" = "0 3 5 2 4 1 " ] || fail "submit exit codes: table rows are '${review_codes}', expected exactly 0 3 5 2 4 1"
 review_row() { grep -E "^\| $1 \|" <<<"$REVIEW_EXIT_ROWS"; }
 review_row 0 | grep -qi 'approved' || fail "submit exit 0: does not say approved"
 review_row 3 | grep -qi 'changes requested' || fail "submit exit 3: does not say changes requested"
 review_row 3 | grep -qi 'Comment block' || fail "submit exit 3: does not point to the Comment block"
+review_row 5 | grep -qi 'clarify' || fail "submit exit 5: does not say clarify"
+review_row 5 | grep -qF 'agent-desk comment thr_<n>' || fail "submit exit 5: next step is not 'agent-desk comment thr_<n>'"
+review_row 5 | grep -qi 'no new Revision' || fail "submit exit 5: does not say no new Revision is needed"
 review_row 2 | grep -qi 'timed out' || fail "submit exit 2: does not say timed out"
 review_row 2 | grep -qF 'agent-desk reviews art_<n> --wait' || fail "submit exit 2: next step is not 'agent-desk reviews art_<n> --wait'"
 review_row 4 | grep -qi 'withdrawn' || fail "submit exit 4: does not say withdrawn"
@@ -116,6 +119,9 @@ grep -qF 'Never re-submit' <<<"$REVIEW_SECTION" || fail "submit exit 2: does not
 # Acting on the A4 block: edit + submit, resolve via comment, ask back via comment --wait.
 has 'agent-desk comment thr_7 "Switched to branch deploy in §3" --resolve' || fail "review: resolve example missing"
 has 'agent-desk comment thr_7 "Does staging have a slot?" --wait' || fail "review: ask-back --wait example missing"
+grep -qF '`approve`,' <<<"$SKILL" && grep -qF '`changes`, or `clarify`' <<<"$SKILL" || fail "review: verdicts approve, changes, clarify not listed"
+grep -qF 'exits 3 if any is `changes`, else 5 if any is `clarify`' <<<"$REVIEW_SECTION" || fail "review: exit precedence changes > clarify > approve not stated"
+grep -A6 -F '**A `clarify` Review (exit 5).**' <<<"$REVIEW_SECTION" | grep -qF -- 'Do not add `--resolve`' || fail "review: clarify answers must not --resolve"
 has 'Resolving every Thread does not approve' || fail "review: resolving must not approve is not stated"
 has 'never a **Reply** or a **Detail**' || fail "review: review traffic must never be a Reply or Detail"
 
