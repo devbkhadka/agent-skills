@@ -238,5 +238,6 @@ The Boundary Class Register covers boundaries with no process exit code (device,
 ## Known fragilities
 
 * **An `UNBOUNDED` region is declared, not detected.** `unbounded_regions` lives inside `variance_census`, so removing the census removes the obligation and a planner who declares no open region owes no census. Where the recorded contract carries `additionalProperties: true`, an `any`, or an untagged union, unbounded-ness is derivable — a later change should derive it.
+* **Keep probe metadata out of `payload` and `unbounded_regions`.** Record probe provenance and auxiliary probe notes in the sanctioned `success_samples[].provenance` and `success_samples[].probe_observations` keys (not inside `payload`). Every path declared in `variance_census.unbounded_regions` must point to product-consumed data; placing probe metadata in `payload` creates unreachable variance shapes that fail `VARIANCE_SHAPE_UNEXERCISED` in Stage 4.
 * **The three-sample total can be padded by a duplicate.** Appending a copy of an existing sample satisfies the total while adding no information. The per-cell floor is the real defence, and it only bites once the cell set is derived rather than declared — filed as `agent-skills-afp-partition-cell-derivation-ldd`.
 

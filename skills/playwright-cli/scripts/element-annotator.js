@@ -21,7 +21,13 @@
  */
 async page => {
   const overlay = (bridge) => {
-    if (window.top !== window || window[`${bridge}_teardown`]) return;
+    const STORAGE_KEY = '__pwAnnotator_comments_v1';
+    const ACTIVE_KEY = '__pwAnnotator_active';
+    if (window.top !== window) return;
+    if (window[ACTIVE_KEY] && window[ACTIVE_KEY].bridge === bridge) return;
+    if (window[ACTIVE_KEY] && typeof window[ACTIVE_KEY].teardown === 'function') {
+      try { window[ACTIVE_KEY].teardown(null, { keepStorage: true }); } catch { /* ignore stale teardown errors */ }
+    }
 
     const MODE_KEY = `${bridge}:mode`;
     const readMode = () => {
@@ -30,7 +36,50 @@ async page => {
     const writeMode = (on) => {
       try { sessionStorage.setItem(MODE_KEY, on ? 'on' : 'off'); } catch { /* storage blocked */ }
     };
-    const call = (msg) => (typeof window[bridge] === 'function' ? window[bridge](msg) : Promise.resolve(null));
+    const readStoredComments = () => {
+      try {
+        const raw = sessionStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch { /* storage blocked or invalid */ }
+      return Array.isArray(window.__annotations) ? window.__annotations.map((c) => ({ ...c })) : [];
+    };
+    const writeStoredComments = (list) => {
+      try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(list)); } catch { /* storage blocked */ }
+    };
+    const clearStoredComments = () => {
+      try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* storage blocked */ }
+    };
+    const call = (msg, timeoutMs = 2500) => {
+      if (typeof window[bridge] !== 'function') {
+        return Promise.resolve({ ok: false, error: 'disconnected' });
+      }
+      return new Promise((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) { settled = true; resolve({ ok: false, error: 'timeout' }); }
+        }, timeoutMs);
+        Promise.resolve()
+          .then(() => window[bridge](msg))
+          .then((res) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              if (res !== null && res !== undefined) resolve({ ok: true, data: res });
+              else resolve({ ok: false, error: 'disconnected' });
+            }
+          })
+          .catch((err) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve({ ok: false, error: String((err && err.message) || err || 'disconnected') });
+            }
+          });
+      });
+    };
 
     // Hash routers ("#/settings") are routes; plain anchors ("#top") are not.
     const pageKey = (href) => {
@@ -135,7 +184,10 @@ async page => {
         .hover { position: fixed; pointer-events: none; outline: 2px solid #2563eb; background: rgba(37,99,235,.12); border-radius: 2px; display: none; }
         .hover-label { position: absolute; left: 0; top: -20px; background: #2563eb; color: #fff; font-size: 11px; padding: 1px 5px; border-radius: 3px; white-space: nowrap; }
         .pin { position: fixed; pointer-events: auto; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: #dc2626; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; cursor: pointer; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
-        .bar { position: fixed; right: 16px; bottom: 16px; pointer-events: auto; display: flex; gap: 10px; align-items: center; background: #111827; color: #f9fafb; padding: 8px 12px; border-radius: 10px; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
+        .bar { position: fixed; right: 16px; bottom: 16px; pointer-events: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+        .bar-row { display: flex; gap: 10px; align-items: center; background: #111827; color: #f9fafb; padding: 8px 12px; border-radius: 10px; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
+        .bar-banner { display: none; max-width: 380px; background: #991b1b; color: #fef2f2; padding: 8px 12px; border-radius: 8px; font-size: 12px; line-height: 1.35; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
+        .bar-banner.warn { background: #92400e; color: #fffbeb; }
         .bar label { display: flex; gap: 6px; align-items: center; cursor: pointer; user-select: none; }
         .switch { width: 32px; height: 18px; border-radius: 9px; background: #4b5563; position: relative; transition: background .15s; }
         .switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .15s; }
@@ -162,9 +214,12 @@ async page => {
         </div>
       </div>
       <div class="bar">
-        <label title="Toggle selection mode (Alt+S)"><span class="switch"></span><span>Select</span><span class="hint">Alt+S</span></label>
-        <span class="count">0 comments</span>
-        <button class="primary" data-act="submit">Submit</button>
+        <div class="bar-banner" role="alert"></div>
+        <div class="bar-row">
+          <label title="Toggle selection mode (Alt+S)"><span class="switch"></span><span>Select</span><span class="hint">Alt+S</span></label>
+          <span class="count">0 comments</span>
+          <button class="primary" data-act="submit">Submit</button>
+        </div>
       </div>`;
     const $ = (sel) => root.querySelector(sel);
     const hoverEl = $('.hover');
@@ -174,7 +229,21 @@ async page => {
     const boxTarget = $('.box .target');
     const textarea = $('.box textarea');
     const barLabel = $('.bar label');
+    const barBanner = $('.bar-banner');
+    const submitBtn = $('[data-act="submit"]');
     const countEl = $('.count');
+
+    const showBanner = (text, kind = 'error') => {
+      if (!text) {
+        barBanner.style.display = 'none';
+        barBanner.textContent = '';
+        barBanner.className = 'bar-banner';
+        return;
+      }
+      barBanner.className = kind === 'warn' ? 'bar-banner warn' : 'bar-banner';
+      barBanner.textContent = text;
+      barBanner.style.display = 'block';
+    };
 
     let selecting = readMode();
     let comments = [];
@@ -235,8 +304,10 @@ async page => {
       if (!Array.isArray(list)) return;
       comments = list;
       window.__annotations = list.map((c) => ({ ...c }));
+      writeStoredComments(comments);
       schedule();
     };
+    const nextLocalId = () => comments.reduce((m, c) => Math.max(m, Number(c.id) || 0), 0) + 1;
 
     const openBox = (anchorRect, title, note, editing) => {
       boxTarget.textContent = title;
@@ -262,8 +333,26 @@ async page => {
       if (!current) return;
       if (!note) { textarea.focus(); return; }
       closeBox();
-      if (current.id) setComments(await call({ type: 'update', id: current.id, note }));
-      else setComments(await call({ type: 'save', comment: { ...current.record, note } }));
+      if (current.id) {
+        const res = await call({ type: 'update', id: current.id, note });
+        if (res.ok && Array.isArray(res.data)) {
+          showBanner('');
+          setComments(res.data);
+        } else {
+          setComments(comments.map((c) => (c.id === current.id ? { ...c, note } : c)));
+          showBanner('Agent is not listening — edit saved locally. Ask the agent to listen again, then click Submit.', 'warn');
+        }
+      } else {
+        const payload = { ...current.record, note };
+        const res = await call({ type: 'save', comment: payload });
+        if (res.ok && Array.isArray(res.data)) {
+          showBanner('');
+          setComments(res.data);
+        } else {
+          setComments([...comments, { ...payload, id: nextLocalId() }]);
+          showBanner('Agent is not listening — comment saved locally. Ask the agent to listen again, then click Submit.', 'warn');
+        }
+      }
     };
 
     const setSelecting = (on) => {
@@ -330,16 +419,34 @@ async page => {
     window.addEventListener('resize', schedule);
 
     barLabel.addEventListener('click', (e) => { e.preventDefault(); setSelecting(!selecting); });
-    $('[data-act="submit"]').addEventListener('click', async () => {
+    submitBtn.addEventListener('click', async () => {
+      submitBtn.disabled = true;
+      const res = await call({ type: 'submit', annotations: comments });
+      if (!res.ok) {
+        submitBtn.disabled = false;
+        writeStoredComments(comments);
+        window.__annotations = comments.map((c) => ({ ...c }));
+        const countLabel = `${comments.length} comment${comments.length === 1 ? '' : 's'}`;
+        showBanner(`Submit failed: no agent is listening. Your ${countLabel} ${comments.length === 1 ? 'is' : 'are'} preserved — ask the agent to listen again, then click Submit.`);
+        return;
+      }
       closeBox();
-      await call({ type: 'submit' });
+      showBanner('');
     });
     $('[data-act="save"]').addEventListener('click', saveBox);
     $('[data-act="cancel"]').addEventListener('click', closeBox);
     $('[data-act="delete"]').addEventListener('click', async () => {
       const current = draft;
       closeBox();
-      if (current && current.id) setComments(await call({ type: 'delete', id: current.id }));
+      if (!current || !current.id) return;
+      const res = await call({ type: 'delete', id: current.id });
+      if (res.ok && Array.isArray(res.data)) {
+        showBanner('');
+        setComments(res.data);
+      } else {
+        setComments(comments.filter((c) => c.id !== current.id));
+        showBanner('Agent is not listening — change saved locally. Ask the agent to listen again, then click Submit.', 'warn');
+      }
     });
     pinsEl.addEventListener('click', (e) => {
       const pin = e.target.closest('.pin');
@@ -360,13 +467,17 @@ async page => {
     const mount = () => {
       document.documentElement.appendChild(host);
       observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
-      call({ type: 'list' }).then(setComments);
+      const stored = readStoredComments();
+      if (stored.length) setComments(stored);
+      call({ type: 'list' }).then((res) => {
+        if (res.ok && Array.isArray(res.data)) setComments(res.data);
+      });
       schedule();
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true });
     else mount();
 
-    window[`${bridge}_teardown`] = (message) => {
+    const teardown = (message, opts = {}) => {
       window.removeEventListener('mousemove', onMove, true);
       window.removeEventListener('click', onClick, true);
       window.removeEventListener('keydown', onKey, true);
@@ -376,11 +487,22 @@ async page => {
       observer.disconnect();
       clearInterval(tick);
       try { sessionStorage.removeItem(MODE_KEY); } catch { /* storage blocked */ }
-      root.innerHTML = '<div style="position:fixed;right:16px;bottom:16px;background:#16a34a;color:#fff;padding:8px 12px;border-radius:10px;font:13px system-ui,sans-serif"></div>';
-      root.firstChild.textContent = message;
-      setTimeout(() => host.remove(), 2500);
+      if (!opts.keepStorage) {
+        clearStoredComments();
+        window.__annotations = [];
+      }
+      if (window[ACTIVE_KEY] && window[ACTIVE_KEY].bridge === bridge) delete window[ACTIVE_KEY];
       delete window[`${bridge}_teardown`];
+      if (message) {
+        root.innerHTML = '<div style="position:fixed;right:16px;bottom:16px;background:#16a34a;color:#fff;padding:8px 12px;border-radius:10px;font:13px system-ui,sans-serif"></div>';
+        root.firstChild.textContent = message;
+        setTimeout(() => host.remove(), 2500);
+      } else {
+        host.remove();
+      }
     };
+    window[`${bridge}_teardown`] = teardown;
+    window[ACTIVE_KEY] = { bridge, teardown };
   };
 
   // ---------- Node side: comment store, bridge, and blocking wait ----------
@@ -406,6 +528,28 @@ async page => {
     return { id, note, selector, locator, testId, tag, role, text, box, url, component, source, componentStack };
   };
 
+  // Hydrate any comments preserved in the page from a previously disconnected session.
+  const preserved = await page.evaluate(() => {
+    try {
+      const raw = sessionStorage.getItem('__pwAnnotator_comments_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length) return parsed;
+      }
+    } catch { /* storage blocked */ }
+    return Array.isArray(window.__annotations) ? window.__annotations : [];
+  }).catch(() => []);
+  if (Array.isArray(preserved) && preserved.length) {
+    for (const item of preserved) {
+      if (!item || typeof item !== 'object' || !item.selector || !item.note) continue;
+      const id = Number.isInteger(item.id) && item.id > 0 ? item.id : nextId;
+      nextId = Math.max(nextId, id + 1);
+      const hydrated = { ...item, id, note: String(item.note).slice(0, 4000) };
+      if (!hydrated.locator) await addLocator(hydrated);
+      comments.push(hydrated);
+    }
+  }
+
   const binding = await page.exposeBinding(bridge, async (_source, msg) => {
     switch (msg && msg.type) {
       case 'list':
@@ -428,7 +572,7 @@ async page => {
       }
       case 'submit':
         finish('submitted');
-        return comments.map(ordered);
+        return { ok: true, annotations: comments.map(ordered) };
       default:
         return null;
     }

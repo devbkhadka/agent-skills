@@ -173,6 +173,8 @@ class ForegroundFrameTests(unittest.TestCase):
             " gemini-3-pro · 1 task(s) · /tasks",
             "✶ Gallivanting… (57s · ↓ 114 tokens)",
             "✻ Pondering… (3s · esc)",
+            "✳ Pondering…",
+            "  ⎿  Running…",
             "✽ Brewing… (120s)",
             "✢ Noodling… (1s)",
             "  ⎿  Press up to edit queued messages",
@@ -400,6 +402,61 @@ class PaneChildProcessUnknownTests(StateTestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("could not list processes", err)
         self.assertTrue(herdr.closed())
+
+
+class SuggestionRegressionTests(StateTestCase):
+    def test_psql_list_domains_is_not_blocked_by_disk_rule(self):
+        policy = fleet.load_policy()
+        subject = 'Requesting permission for: docker exec incyt-postgres-e2e psql -U postgres -c "\\dD+ app.email"'
+        cls = fleet.classify_text(subject, policy)
+        self.assertNotEqual(cls.get("rule"), "disk")
+        self.assertEqual(cls.get("action"), "approve")
+        self.assertEqual(cls.get("rule"), "psql-introspect-readonly")
+
+        dd_cls = fleet.classify_text("Requesting permission for: dd if=/dev/zero of=/dev/sda", policy)
+        self.assertEqual(dd_cls.get("rule"), "disk")
+        self.assertEqual(dd_cls.get("action"), "escalate")
+        self.assertFalse(dd_cls.get("reviewable"))
+
+    def test_agy_test_command_strips_trailing_run_this_chrome(self):
+        pane = (
+            "Requesting permission for: test -s dev-plans/in-2751/MEMORY.md Run this command?\n"
+            "❯ 1. Yes\n"
+            "  2. No\n"
+        )
+        pend = fleet.pending_prompt(pane)
+        self.assertIsNotNone(pend)
+        self.assertNotIn("Run this", pend["subject"])
+        cls = fleet.classify_text(pend["subject"], fleet.load_policy())
+        self.assertEqual(cls.get("action"), "approve")
+        self.assertEqual(cls.get("rule"), "file-test-read")
+
+    def test_status_exposes_pending_digest_in_human_output(self):
+        self.assign()
+        pane = (
+            "Requesting permission for: some-custom-tool --flag\n"
+            "❯ 1. Yes\n"
+            "  2. No\n"
+        )
+        herdr = FakeHerdr(pane, status="idle")
+        code, out, err = self.run_cmd(fleet.cmd_status, herdr, json=False, settle_samples=1)
+        self.assertEqual(code, 0, err)
+        pend = fleet.pending_prompt(pane)
+        expected_digest = fleet.subject_digest(pend["subject"])
+        self.assertIn("PENDING DIGESTS:", out)
+        self.assertIn(expected_digest, out)
+
+    def test_landed_recognizes_new_claude_pasted_content_marker(self):
+        with mock.patch.object(fleet.time, "sleep"), \
+             mock.patch.object(fleet, "read_text", return_value="❯ <pasted_content>\n"):
+            self.assertTrue(fleet._landed(AGENT, SESSION, "very long task body", pre_submit="❯ \n"))
+        with mock.patch.object(fleet.time, "sleep"), \
+             mock.patch.object(fleet, "read_text", return_value="❯ [Pasted text #1 +42 lines]\n"):
+            self.assertTrue(fleet._landed(AGENT, SESSION, "very long task body", pre_submit="❯ \n"))
+        # Pre-existing marker must not confirm a new prompt
+        with mock.patch.object(fleet.time, "sleep"), \
+             mock.patch.object(fleet, "read_text", return_value="❯ <pasted_content>\n"):
+            self.assertFalse(fleet._landed(AGENT, SESSION, "new task body", pre_submit="❯ <pasted_content>\n"))
 
 
 if __name__ == "__main__":

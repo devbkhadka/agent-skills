@@ -95,7 +95,15 @@
           "status_code": { "type": ["integer", "null"] },
           "exit_code": { "type": ["integer", "null"] },
           "headers": { "type": "object" },
-          "payload": {}
+          "payload": {},
+          "provenance": {
+            "type": "object",
+            "description": "Sanctioned probe provenance metadata (e.g. command, timestamp, environment, probe worker notes). Keep probe metadata here instead of inside payload so UNBOUNDED variance checks only grade product-consumed data."
+          },
+          "probe_observations": {
+            "type": "object",
+            "description": "Sanctioned auxiliary observations captured during probing (e.g. latency, stderr notes, side-channel checks) that are not part of the product-consumed payload."
+          }
         }
       }
     },

@@ -30,6 +30,7 @@ from lib.observation import (
     find_playwright_path,
     is_browser_available,
     observe_rendered_ui,
+    validate_observation_actions,
     verify_rendered_ui_observation,
 )
 
@@ -193,6 +194,47 @@ class TestRenderedUiObservation(unittest.TestCase):
             res = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"Expected 0 exit code, got {res.returncode}: {res.stderr}")
             self.assertIn("OBSERVATION_CAPTURED_CLEAN", res.stdout)
+
+    def test_09_observation_actions_validation(self):
+        """Declarative observation_target.actions validates types, keys, and required fields."""
+        self.assertIsNone(validate_observation_actions(None))
+        self.assertIsNone(validate_observation_actions([
+            {"type": "click", "selector": "#open"},
+            {"type": "check", "selector": "#ask-1"},
+            {"type": "fill", "selector": "#note", "value": "hello"},
+            {"type": "press", "selector": "#note", "key": "Enter"},
+        ]))
+        self.assertIsNotNone(validate_observation_actions("not-a-list"))
+        self.assertIsNotNone(validate_observation_actions([{"type": "eval", "selector": "#x"}]))
+        self.assertIsNotNone(validate_observation_actions([{"type": "click", "selector": ""}]))
+        self.assertIsNotNone(validate_observation_actions([{"type": "fill", "selector": "#x"}]))
+        self.assertIsNotNone(validate_observation_actions([{"type": "click", "selector": "#x", "bogus": 1}]))
+
+    def test_10_observation_actions_reveal_hidden_ui(self):
+        """Declarative actions (check/click/fill) reach UI state revealed only after interaction."""
+        if not self.browser_available:
+            self.skipTest("Headless browser driver not available in environment")
+
+        html = (
+            "<!DOCTYPE html><html><body>"
+            "<input id='ask-cb' type='checkbox' onchange=\"document.getElementById('actions-bar').hidden = !this.checked\" />"
+            "<div id='actions-bar' hidden><button>Organise Selected</button></div>"
+            "</body></html>"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            html_file = tmp_path / "interactive.html"
+            html_file.write_text(html, encoding="utf-8")
+
+            target = {
+                "entry_point": "interactive.html",
+                "actions": [{"type": "check", "selector": "#ask-cb"}],
+                "wait_for_selector": "#actions-bar:not([hidden])",
+                "selector_timeout_ms": 3000,
+            }
+            markup, err_code, err_detail = observe_rendered_ui(target, base_dir=tmp_path)
+            self.assertIsNone(err_code, f"Unexpected error: {err_code} {err_detail}")
+            self.assertIn("Organise Selected", markup)
 
 
 if __name__ == "__main__":

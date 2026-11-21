@@ -27,11 +27,48 @@ OBSERVATION_TARGET_KEYS = (
     "url",
     "server_command",
     "port",
+    "actions",
     "wait_for_selector",
     "selector_timeout_ms",
     "timeout_ms",
     "settle_ms",
 )
+
+OBSERVATION_ACTION_KEYS = ("type", "selector", "value", "key")
+OBSERVATION_ACTION_TYPES = ("click", "check", "uncheck", "fill", "press")
+
+
+def validate_observation_actions(actions: Any, label: str = "observation_target") -> Optional[str]:
+    """Validate optional declarative observation_target.actions list.
+
+    Returns an error message string if invalid, or None if valid.
+    """
+    if actions is None:
+        return None
+    if not isinstance(actions, list):
+        return "%s.actions must be a list of action objects" % label
+    for idx, step in enumerate(actions):
+        step_label = "%s.actions[%d]" % (label, idx)
+        if not isinstance(step, dict):
+            return "%s must be an object" % step_label
+        closed = check_closed_key_set(step, OBSERVATION_ACTION_KEYS, label=step_label)
+        if not closed.is_valid:
+            return closed.message
+        action_type = step.get("type")
+        if action_type not in OBSERVATION_ACTION_TYPES:
+            return "%s.type must be one of %s (got %r)" % (
+                step_label, ", ".join(OBSERVATION_ACTION_TYPES), action_type
+            )
+        selector = step.get("selector")
+        if not isinstance(selector, str) or not selector.strip():
+            return "%s.selector must be a non-empty string" % step_label
+        if action_type == "fill" and not isinstance(step.get("value"), str):
+            return "%s.value must be a string for action type 'fill'" % step_label
+        if action_type == "press":
+            press_key = step.get("key") if step.get("key") is not None else step.get("value")
+            if not isinstance(press_key, str) or not press_key.strip():
+                return "%s.key (or value) must be a non-empty string for action type 'press'" % step_label
+    return None
 
 NODE_OBSERVATION_SCRIPT = r"""
 import http from 'node:http';
@@ -103,6 +140,30 @@ async function main() {
       process.exit(2);
     }
 
+    const executedActions = [];
+    if (Array.isArray(config.actions) && config.actions.length > 0) {
+      const actionTimeout = config.selector_timeout_ms || config.timeout_ms || 5000;
+      for (const step of config.actions) {
+        try {
+          if (step.type === 'click') {
+            await page.click(step.selector, { timeout: actionTimeout });
+          } else if (step.type === 'check') {
+            await page.check(step.selector, { timeout: actionTimeout });
+          } else if (step.type === 'uncheck') {
+            await page.uncheck(step.selector, { timeout: actionTimeout });
+          } else if (step.type === 'fill') {
+            await page.fill(step.selector, String(step.value ?? ''), { timeout: actionTimeout });
+          } else if (step.type === 'press') {
+            await page.press(step.selector, String(step.key ?? step.value ?? ''), { timeout: actionTimeout });
+          }
+          executedActions.push(step);
+        } catch (err) {
+          console.error('SELECTOR_TIMEOUT: Action ' + JSON.stringify(step.type) + ' on ' + JSON.stringify(step.selector) + ' failed: ' + err.message);
+          process.exit(4);
+        }
+      }
+    }
+
     if (config.wait_for_selector) {
       const selTimeout = config.selector_timeout_ms || config.timeout_ms || 5000;
       try {
@@ -121,6 +182,7 @@ async function main() {
     const result = {
       body_html: (bodyContent || '').trim(),
       full_html: (fullContent || '').trim(),
+      executed_actions: executedActions,
     };
     console.log('OBS_RESULT:' + JSON.stringify(result));
   } catch (err) {
@@ -335,6 +397,13 @@ def verify_rendered_ui_observation(
         )
         if not closed.is_valid:
             problems.append("UNKNOWN_DELIVERY_ATTRIBUTE: %s" % closed.message)
+            continue
+
+        actions_err = validate_observation_actions(
+            target.get("actions"), label="milestone %s observation_target" % milestone_id
+        )
+        if actions_err:
+            problems.append("UNKNOWN_DELIVERY_ATTRIBUTE: %s" % actions_err)
             continue
 
         observed_markup, err_code, err_detail = observe_rendered_ui(target, base_dir=base_dir)

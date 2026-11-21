@@ -98,7 +98,9 @@ playwright-cli eval "el => getComputedStyle(el).backgroundColor" "<selector>"   
 playwright-cli close
 ```
 
-For a follow-up round, run the annotator again; each run starts with an empty comment list.
+For a follow-up round, run the annotator again; each fresh run starts with an empty comment list.
+
+If the `run-code` listener disconnects or is cancelled before the user clicks **Submit**, clicking **Submit** fails with an inline error banner and preserves all annotations in the browser (`sessionStorage` + `window.__annotations`) instead of clearing them. Re-running `element-annotator.js` replaces the stale overlay, hydrates the preserved comments automatically, and lets the user click **Submit** again without losing feedback.
 
 ---
 

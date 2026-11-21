@@ -24,6 +24,7 @@ from lib.normalisation import normalise_rendered_ui
 from lib.observation import (
     OBSERVATION_TARGET_KEYS,
     observe_rendered_ui,
+    validate_observation_actions,
 )
 from lib.primitives import check_closed_key_set
 
@@ -88,6 +89,11 @@ def main() -> int:
     closed = check_closed_key_set(target_config, OBSERVATION_TARGET_KEYS, label="observation target")
     if not closed.is_valid:
         print("UNKNOWN_DELIVERY_ATTRIBUTE: %s" % closed.message)
+        return 1
+
+    actions_err = validate_observation_actions(target_config.get("actions"), label="observation target")
+    if actions_err:
+        print("UNKNOWN_DELIVERY_ATTRIBUTE: %s" % actions_err)
         return 1
 
     observed_markup, err_code, err_detail = observe_rendered_ui(target_config, base_dir=base_dir)

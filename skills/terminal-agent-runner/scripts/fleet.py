@@ -480,10 +480,10 @@ FOREGROUND_PATTERNS = (
     r"^[ \t]*○[ \t]+Running\b",
     r"^[ \t]*●[ \t]*\[\d{2}:\d{2}:\d{2}\].*\brunning[ \t]*$",
     r"(?:^|[ \t·])[1-9]\d*[ \t]+task\(s\)",
-    # Claude Code: `✶ Gallivanting… (57s · ↓ 114 tokens)`. Its glyphs (✶✻✽✢✳·*) are
-    # only matched in this verb+ellipsis+elapsed shape: the same glyphs open the
-    # welcome banner and the settled `✻ Worked for 1m 3s` line.
-    r"^[ \t]*[✶✻✽✢✳·*][ \t]*\w+(?:…|\.{3})[ \t]*\(\d",
+    # Claude Code: `✶ Gallivanting… (57s · ↓ 114 tokens)` or `✳ Pondering…` (before elapsed
+    # timer appears). Its glyphs (✶✻✽✢✳·*) are only matched when followed by a verb + ellipsis:
+    # the welcome banner and the settled `✻ Worked for 1m 3s` line have no ellipsis.
+    r"^[ \t]*[✶✻✽✢✳·*][ \t]*\w+(?:…|\.{3})",
     r"Press up to edit queued messages",
 )
 
@@ -956,12 +956,21 @@ def _is_rule_line(line: str) -> bool:
 # Only the generic "shall I go ahead" phrasings. A dialog whose question IS the subject --
 # "Do you trust the contents of this project?" -- must keep it, or trust prompts lose their text.
 CONFIRMATION_QUESTION = re.compile(
-    r"^\s*(?:Do you want to proceed\??|.*\brequires approval\b.*)\s*$", re.IGNORECASE)
+    r"^\s*(?:Do you want to proceed\??|.*\brequires approval\b.*|Run this(?:\s+command)?\b.*)\s*$",
+    re.IGNORECASE,
+)
+INLINE_RUN_THIS_CHROME = re.compile(r"\s+Run this\b.*$", re.IGNORECASE)
 
 
 def _drop_confirmation_question(subject: str) -> str:
-    return "\n".join(l for l in subject.splitlines()
-                     if not CONFIRMATION_QUESTION.match(l))
+    cleaned = []
+    for line in subject.splitlines():
+        if CONFIRMATION_QUESTION.match(line):
+            continue
+        if re.search(r"Requesting permission for:", line, re.IGNORECASE):
+            line = INLINE_RUN_THIS_CHROME.sub("", line).rstrip()
+        cleaned.append(line)
+    return "\n".join(cleaned)
 
 
 # A dialog's options are consecutive lines. Scanning back from the end and stopping at the
@@ -3421,12 +3430,19 @@ def cmd_status(a):
         print("(no agents)")
         return
     print(f"{'AGENT':10} {'CLI':7} {'STATE':8} {'HEALTH':12} {'ACTION':9} {'RULE':16} {'REVIEWED':8} PENDING")
+    escalated_digests = []
     for r in rows:
         rev_count = r.get("reviewed_approvals", 0)
         rev_str = str(rev_count) if rev_count > 0 else "-"
         print(f"{r['agent']:10} {(r['cli'] or '-'):7} {(r['state'] or '?'):8} "
               f"{r['health']:12} {(r['action'] or '-'):9} {(r['rule'] or '-'):16} "
               f"{rev_str:8} {(r['pending'] or '')[:60]}")
+        if r.get("pending_digest"):
+            escalated_digests.append((r["agent"], r["pending_digest"]))
+    if escalated_digests:
+        print("\nPENDING DIGESTS:")
+        for ag_name, dig in escalated_digests:
+            print(f"  {ag_name}: {dig}")
     dead = [r["agent"] for r in rows if r["health"] not in ("ok", "trust-prompt")]
     if dead:
         print(f"\nUNUSABLE: {', '.join(dead)} -- reassign their tasks; "
@@ -3569,6 +3585,11 @@ def _landed(name, session, text, pre_submit: str | None = None, task: str | None
         if _probe_matches(pre_submit, probe_tail):
             tail_valid = False
 
+    # Claude Code collapses long pasted prompts (~1k+ chars) into `<pasted_content>` or
+    # `[Pasted text #1 +N lines]`, hiding both head and tail probes from visible scrollback.
+    paste_marker_re = re.compile(r"<pasted_content>|\[Pasted text #\d+", re.IGNORECASE)
+    pre_paste_count = len(paste_marker_re.findall(pre_submit or ""))
+
     for _ in range(64):
         time.sleep(0.25)
         seen_text = None
@@ -3612,6 +3633,10 @@ def _landed(name, session, text, pre_submit: str | None = None, task: str | None
 
         # Check if tail probe landed in the pane (narrow pane case, if tail is not stale)
         if tail_valid and _probe_matches(seen_text, probe_tail):
+            return True
+
+        # Claude Code collapsed-paste delivery marker that appeared after submission
+        if len(paste_marker_re.findall(seen_text)) > pre_paste_count:
             return True
 
     return False
