@@ -182,6 +182,10 @@ thr_8 (whole artifact) open
   user: Add a rollback section.
 ```
 
+A Thread on part of a line prints a text range such as `thr_9 L6:C1-L6:C65`: columns are 1-based
+and inclusive, so `L6:C1-L6:C65` is the first 65 characters of line 6, and the quote below it is
+exactly that text. `L6:C10-L7` (no end column) runs through the end of line 7, line break included.
+
 Act on each Thread in one of three ways:
 
 - **Change the plan.** Edit the file, then run `agent-desk submit <path>` again on the same path. It
@@ -211,4 +215,6 @@ Withdraw an obsolete Artifact with `agent-desk withdraw art_<n>`.
 
 - Server and CLI live in `~/projects/tools/agent-desk`: `npm run build`, `npm start` (port 4318;
   `AGENT_DESK_PORT`, `AGENT_DESK_DB`), and `npm link` to put `agent-desk` on `PATH`.
-- A desk on another address: set `AGENT_DESK_URL` for the CLI.
+- A desk on another port: the CLI also reads `AGENT_DESK_PORT` and calls `http://127.0.0.1:<port>`,
+  so one exported `AGENT_DESK_PORT` points both the server and the CLI at the same desk.
+- A desk on another address: set `AGENT_DESK_URL` for the CLI; it wins over `AGENT_DESK_PORT`.
