@@ -15,6 +15,8 @@ DRY_RUN="${DRY_RUN:=0}"
 AUTHOR_PATTERNS=()
 EXCLUDE_CO_AUTHORS=()
 CLI_TARGETS=()
+TICKET_MAP=""
+JIRA_ENV_FILE=""
 
 # Parse CLI arguments
 while [[ $# -gt 0 ]]; do
@@ -27,6 +29,8 @@ while [[ $# -gt 0 ]]; do
     --author) AUTHOR_PATTERNS+=("$2"); shift 2 ;;
     --exclude-co-author) EXCLUDE_CO_AUTHORS+=("$2"); shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --ticket-map) TICKET_MAP="$2"; shift 2 ;;
+    --jira-env-file) JIRA_ENV_FILE="$2"; shift 2 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -110,19 +114,26 @@ fi
 log_msg "Extraction complete"
 
 # Step 2: Run inference
-if [ "$DRY_RUN" -eq 0 ]; then
-  log_msg "Running feature inference..."
-  python3 "$SKILL_DIR/timelog_infer.py" \
-    --input "$STATES_DIR/.extracted.json" \
-    --output "$STATES_DIR/.inferred.json" \
-    --log "$LOG_FILE" || {
-    log_msg "WARNING: Inference failed, using extracted data as-is"
-    cp "$STATES_DIR/.extracted.json" "$STATES_DIR/.inferred.json"
-  }
-else
-  log_msg "Dry-run mode: skipping inference"
-  cp "$STATES_DIR/.extracted.json" "$STATES_DIR/.inferred.json"
+infer_args=(
+  --input "$STATES_DIR/.extracted.json"
+  --output "$STATES_DIR/.inferred.json"
+  --log "$LOG_FILE"
+)
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  infer_args+=(--no-feature-inference)
 fi
+if [[ -n "$TICKET_MAP" ]]; then
+  infer_args+=(--ticket-map "$TICKET_MAP")
+elif [[ -f "$STATES_DIR/ticket-map.json" ]]; then
+  infer_args+=(--ticket-map "$STATES_DIR/ticket-map.json")
+fi
+if [[ -n "$JIRA_ENV_FILE" ]]; then
+  infer_args+=(--jira-env-file "$JIRA_ENV_FILE")
+fi
+python3 "$SKILL_DIR/timelog_infer.py" "${infer_args[@]}" || {
+  log_msg "ERROR: Ticket matching or feature inference failed"
+  exit 1
+}
 
 log_msg "Inference complete"
 

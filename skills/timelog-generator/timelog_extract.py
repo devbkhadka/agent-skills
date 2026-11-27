@@ -18,6 +18,8 @@ import re
 import logging
 import os
 
+TICKET_PATTERN = r"(?<![\w-])[A-Z][A-Z0-9]*-[1-9][0-9]*(?![\w])"
+
 # Configuration
 def _load_env() -> None:
     current = Path.cwd().resolve()
@@ -89,12 +91,26 @@ def get_canonical_repo_name(repo_path: Path) -> str:
     return name
 
 
-def extract_ticket_from_text(text: str) -> Optional[str]:
-    """Extract Jira ticket ID pattern (e.g. IN-1234, PROJ-567)."""
-    if not text:
-        return None
-    match = re.search(r"\b([A-Z][A-Z0-9]*-[0-9]+)\b", text)
-    return match.group(1) if match else None
+def ticket_keys(text: str, *, branch: bool = False) -> list[str]:
+    """Read Jira-shaped keys without matching parts of product identifiers."""
+    if branch:
+        # Branch prefixes/suffixes commonly use hyphens around a lowercase key.
+        matches = re.findall(r"(?:^|[/_-])([A-Z][A-Z0-9]*-[1-9][0-9]*)(?=$|[/_-])", text, re.IGNORECASE)
+        return sorted({key.upper() for key in matches})
+    return sorted(set(re.findall(TICKET_PATTERN, text)))
+
+
+def commit_ticket_evidence(message: str) -> tuple[str, dict[str, list[str]]]:
+    subject, _, body = message.partition("\n")
+    evidence = {
+        "subject": ticket_keys(subject),
+        "trailer": ticket_keys("\n".join(re.findall(
+            r"^(?:Jira|Ticket|Issue)\s*:\s*(.+)$", body, flags=re.MULTILINE | re.IGNORECASE
+        ))),
+        "body": ticket_keys(body),
+    }
+    primary = set(evidence["subject"] + evidence["trailer"])
+    return (next(iter(primary)) if len(primary) == 1 else ""), evidence
 
 
 def is_excluded_co_authored(message: str, excluded_co_authors: List[str]) -> bool:
@@ -201,27 +217,17 @@ def get_commits_for_repo(
                 lines_added += int(added) if added != "-" else 0
                 lines_removed += int(removed) if removed != "-" else 0
 
-        # Accurate ticket extraction:
-        # 1. First check commit message
-        ticket = extract_ticket_from_text(message)
-        
-        # 2. If not in message, query containing branches for this specific commit
+        ticket, evidence = commit_ticket_evidence(message)
         if not ticket:
-            try:
-                branches_output = subprocess.check_output(
-                    ["git", "-C", str(repo_path), "branch", "-a", "--contains", sha],
-                    stderr=subprocess.DEVNULL,
-                    text=True
-                )
-                for branch_line in branches_output.splitlines():
-                    branch_clean = branch_line.replace("*", "").strip()
-                    candidate = extract_ticket_from_text(branch_clean)
-                    if candidate:
-                        ticket = candidate
-                        break
-            except Exception:
-                pass
-        
+            refs = subprocess.check_output(
+                ["git", "-C", str(repo_path), "for-each-ref", "--contains", sha,
+                 "--format=%(refname:short)", "refs/heads", "refs/remotes"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                errors="replace",
+            )
+            evidence["branch"] = sorted({key for ref in refs.splitlines() for key in ticket_keys(ref, branch=True)})
+
         # Estimate hours
         hours = estimate_hours(files_changed, lines_added, lines_removed, len(message), is_merge)
         
@@ -231,7 +237,9 @@ def get_commits_for_repo(
             "email": email,
             "date": date,
             "message": message,
-            "ticket_id": ticket or "",
+            "ticket_id": ticket,
+            "ticket_evidence": evidence,
+            "is_merge": is_merge,
             "files_changed": files_changed,
             "lines_added": lines_added,
             "lines_removed": lines_removed,

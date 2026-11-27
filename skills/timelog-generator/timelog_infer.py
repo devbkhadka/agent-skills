@@ -14,6 +14,9 @@ from datetime import datetime
 from typing import Any, Optional
 import os
 import re
+from scripts.jira_monthly_worklog_csv import issue_rows, load_env, run_jira
+
+JIRA_KEY = re.compile(r"[A-Z][A-Z0-9]*-[1-9][0-9]*")
 
 try:
     import anthropic
@@ -108,11 +111,68 @@ Title:"""
     return heuristic_feature_name(commit_message)
 
 
+def lookup_jira_titles(keys: set[str]) -> dict[str, str]:
+    """Look up candidate keys across Jira projects without reading worklogs."""
+    titles = {}
+    ordered = sorted(keys)
+    for start in range(0, len(ordered), 50):
+        batch = ", ".join(ordered[start:start + 50])
+        payload = run_jira("issue", "list", "--jql", f"project IS NOT EMPTY AND key in ({batch})", "--raw")
+        for issue in issue_rows(payload):
+            titles[issue["key"]] = (issue.get("fields") or {}).get("summary") or ""
+    return titles
+
+
+def apply_ticket_evidence(
+    commits: list[dict[str, Any]],
+    ticket_map: dict[str, str],
+    jira_env_file: Optional[Path],
+    log_file: Optional[Path],
+) -> None:
+    """Keep explicit keys, apply reviewed mappings, and flag unresolved references."""
+    keys = set(ticket_map.values())
+    for commit in commits:
+        keys.update(key for values in commit.get("ticket_evidence", {}).values() for key in values)
+        ticket = commit.get("ticket_id", "")
+        if not commit.get("inferred") and JIRA_KEY.fullmatch(ticket):
+            keys.add(ticket)
+
+    titles = None
+    if jira_env_file is not None:
+        load_env(jira_env_file)
+        try:
+            titles = lookup_jira_titles(keys)
+        except RuntimeError:
+            log_msg("Jira CLI lookup failed. Ticket candidates require review.", log_file)
+
+    for commit in commits:
+        evidence = commit.get("ticket_evidence", {})
+        candidates = {key for values in evidence.values() for key in values}
+        original = commit.get("ticket_id", "")
+        if commit.get("inferred") or not JIRA_KEY.fullmatch(original):
+            original = ""
+        mapped = ticket_map.get(commit.get("sha"))
+        ticket = mapped or original
+        if ticket:
+            candidates.add(ticket)
+        if titles is not None:
+            commit["jira_candidate_titles"] = {key: titles[key] for key in sorted(candidates) if key in titles}
+            if not mapped and ticket and ticket not in titles:
+                ticket = ""
+        commit["ticket_id"] = ticket
+        commit["ticket_match"] = (
+            "reviewed" if mapped else "explicit" if ticket else "needs_review"
+        )
+
+
 def process_commits(
     input_file: Path,
     output_file: Path,
     log_file: Optional[Path] = None,
-    batch_size: int = 5
+    batch_size: int = 5,
+    ticket_map: Optional[dict[str, str]] = None,
+    jira_env_file: Optional[Path] = None,
+    infer_features: bool = True,
 ) -> None:
     """Process extracted commits and infer feature names for ungrouped ones."""
     log_msg(f"Reading extracted commits from {input_file}", log_file)
@@ -132,8 +192,9 @@ def process_commits(
     
     log_msg(f"Loaded {len(commits)} commits", log_file)
     
+    apply_ticket_evidence(commits, ticket_map or {}, jira_env_file, log_file)
     client = None
-    if HAS_ANTHROPIC and os.environ.get("ANTHROPIC_API_KEY"):
+    if infer_features and HAS_ANTHROPIC and os.environ.get("ANTHROPIC_API_KEY"):
         try:
             client = anthropic.Anthropic()
             log_msg("Initialized Anthropic client for feature inference", log_file)
@@ -150,7 +211,7 @@ def process_commits(
     log_msg(f"Found {len(ungrouped_commits)} commits needing feature inference", log_file)
     
     inferred_count = 0
-    for i, commit in enumerate(ungrouped_commits):
+    for i, commit in enumerate(ungrouped_commits if infer_features else []):
         feature_name = infer_feature_name(commit.get("message", ""), client)
         commit["ticket_id"] = feature_name
         commit["inferred"] = True
@@ -199,8 +260,28 @@ def main():
         help="Number of inferences before logging progress"
     )
     
+    parser.add_argument("--ticket-map", type=Path, help="JSON object mapping reviewed commit SHAs to Jira keys")
+    parser.add_argument("--jira-env-file", type=Path, help="Load credentials and look up ticket candidates through Jira CLI")
+    parser.add_argument("--no-feature-inference", action="store_true", help="Skip feature name inference")
     args = parser.parse_args()
-    process_commits(args.input, args.output, args.log, args.batch_size)
+    ticket_map = {}
+    if args.ticket_map:
+        try:
+            ticket_map = json.loads(args.ticket_map.read_text(encoding="utf-8"))
+            if not isinstance(ticket_map, dict) or not all(
+                re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha)
+                and isinstance(key, str) and JIRA_KEY.fullmatch(key)
+                for sha, key in ticket_map.items()
+            ):
+                raise ValueError("Expected an object mapping commit SHAs to Jira keys")
+        except (OSError, ValueError) as error:
+            parser.error(f"Invalid ticket map: {error}")
+    if args.jira_env_file and not args.jira_env_file.is_file():
+        parser.error("Jira credentials file does not exist")
+    process_commits(
+        args.input, args.output, args.log, args.batch_size,
+        ticket_map, args.jira_env_file, not args.no_feature_inference,
+    )
 
 
 if __name__ == "__main__":

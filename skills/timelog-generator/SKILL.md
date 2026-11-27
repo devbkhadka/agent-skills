@@ -185,20 +185,25 @@ When running the skill:
    - Scan the requested workspace root so nested repositories and worktrees are included. Do not scan only the current repository unless that is the requested scope.
    - Inspect date-range commit authors before generating the report. If the same person uses multiple Git identities, pass each via a repeated `--author` argument. Prefer a shared author name when it reliably covers the identities.
    - Commits with a `Co-authored-by:` / `Co-Authored-By:` trailer matching any pattern in `TIMELOG_EXCLUDE_CO_AUTHORS` (comma-separated names/emails, set in `.env`) or `--exclude-co-author` are excluded during extraction. Never hardcode identities in the skill.
-   - Date boundaries are inclusive and use the commit author date—the same date used by the report.
+   - Date boundaries are inclusive and use the author date. Scan all refs, nested repositories, and registered worktrees, including detached heads. Keep each distinct SHA in the scan evidence.
 2. **Weekend Check & Prompt**:
    - Detect weekend commits using author dates. If any exist, ask the user whether to shift them to Previous Friday or Following Monday before generating output.
 3. **Execute Orchestrator**:
    ```bash
    TIMELOG_TARGETS="$HOME/projects/repo-a:$HOME/projects/repo-b" \
      bash run.sh --since <YYYY-MM-DD> --until '<YYYY-MM-DD 23:59:59>' \
-     --author '<name-or-email>' --weekend-target <friday|monday>
+     --author '<name-or-email>' --weekend-target <friday|monday> \
+     --jira-env-file /path/to/.env.local
    ```
-   Repeat `--author` for each separate identity. The extractor deduplicates commits appearing in the main checkout and any worktree.
-4. **Verify Generated Files**:
+   Repeat `--author` for each separate identity. Supply `--jira-env-file` when Jira credentials are available so the Jira CLI can look up candidate titles. Local scans also work with Git evidence alone.
+4. **Review coverage and ticket matches**:
+   - Review the full subjects and bodies in the scan JSON for distinct changes, especially customer-facing fixes, release blockers, investigations, and verification. Use the scan JSON to verify that meaningful work was captured and assigned to the right ticket. Combine related commits when they tell the same story. Keep the full commit evidence in the scan JSON and write the reviewer-facing comment at ticket level.
+   - Check explicit keys against Jira titles and the actual change. A parent, a related issue mentioned in the body, or a feature branch that inherited the commit can point to the wrong issue. For ambiguous or untagged commits, use Jira CLI search for the affected flow and inspect plausible issues with `jira issue view KEY --raw` using the same `.env.local` token. Check platform, affected flow, ticket scope, and child issues. Review related commits together when they describe the same change. Save supported corrections in `data/states/ticket-map.json`, a local JSON object mapping each full commit SHA to its reviewed Jira key. Use `--ticket-map <path>` to select another map. The daily draft labels unresolved work “Ticket to confirm” and the summary lists the supporting evidence.
+   - Keep each resolved Jira ticket as a separate entry. Use the eight-hour allocation as a rough split. Prioritise coverage and correct tickets when reviewing it.
+5. **Verify Generated Files**:
    - Check `data/daily-summaries/YYYY-MM-daily-time-log.md`
    - Check `data/scan-results/YYYY-MM-scan-result.json`
    - Check `data/states/timelog_summary.md`
    - Verify every rendered weekday totals exactly 8h and no weekend date appears as a standalone header.
-   - Review the daily log for concise outcome wording; revise the generated Markdown when a raw commit summary still describes steps rather than an outcome.
-5. **Display Summary**: State the exact workspace roots scanned, identities used, total hours, and provide links to the generated files in `data/`.
+   - Use the generated bullets as a shortlist. Review them against the full scan evidence and combine them into a short ticket update. Check that a product reviewer can see what moved forward and what explains the time spent.
+6. **Display Summary**: State the exact workspace roots scanned, identities used, total hours, and provide links to the generated files in `data/`.
