@@ -275,7 +275,7 @@ def main():
             ):
                 raise ValueError("Expected an object mapping commit SHAs to Jira keys")
         except (OSError, ValueError) as error:
-            parser.error(f"Invalid ticket map: {error}")
+            parser.error(f"Invalid ticket map {args.ticket_map}: {error}")
     if args.jira_env_file and not args.jira_env_file.is_file():
         parser.error("Jira credentials file does not exist")
     process_commits(

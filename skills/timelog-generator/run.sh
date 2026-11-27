@@ -131,7 +131,12 @@ if [[ -n "$JIRA_ENV_FILE" ]]; then
   infer_args+=(--jira-env-file "$JIRA_ENV_FILE")
 fi
 python3 "$SKILL_DIR/timelog_infer.py" "${infer_args[@]}" || {
-  log_msg "ERROR: Ticket matching or feature inference failed"
+  log_msg "ERROR: Ticket matching or feature inference failed; see the error above"
+  if [[ -n "$TICKET_MAP" ]]; then
+    log_msg "Check the ticket map: $TICKET_MAP"
+  elif [[ -f "$STATES_DIR/ticket-map.json" ]]; then
+    log_msg "Check the ticket map: $STATES_DIR/ticket-map.json"
+  fi
   exit 1
 }
 

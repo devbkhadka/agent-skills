@@ -219,13 +219,18 @@ def get_commits_for_repo(
 
         ticket, evidence = commit_ticket_evidence(message)
         if not ticket:
-            refs = subprocess.check_output(
-                ["git", "-C", str(repo_path), "for-each-ref", "--contains", sha,
-                 "--format=%(refname:short)", "refs/heads", "refs/remotes"],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                errors="replace",
-            )
+            try:
+                refs = subprocess.check_output(
+                    ["git", "-C", str(repo_path), "for-each-ref", "--contains", sha,
+                     "--format=%(refname:short)", "refs/heads", "refs/remotes"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    errors="replace",
+                )
+            except subprocess.CalledProcessError:
+                # A broken ref must not drop the commit or stop the scan.
+                logger.warning(f"Failed to read branches containing {sha[:12]} in {repo_path}")
+                refs = ""
             evidence["branch"] = sorted({key for ref in refs.splitlines() for key in ticket_keys(ref, branch=True)})
 
         # Estimate hours
