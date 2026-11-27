@@ -147,47 +147,35 @@ def get_commits_for_repo(
         excluded_co_authors = DEFAULT_EXCLUDED_CO_AUTHORS
     
     cmd = [
-        "git", "-C", str(repo_path),
-        "log", "--all",
-        "--pretty=format:%H%x00%an%x00%ae%x00%aI%x00%B%x00"
+        "git", "-C", str(repo_path), "log", "--all", "-z",
+        "--format=%H%x00%an%x00%ae%x00%aI%x00%P%x00%B",
     ]
-    for author_pattern in author_patterns:
-        cmd.append(f"--author={author_pattern}")
-    
-    if since_date:
-        since_arg = f"{since_date} 00:00:00" if re.match(r"^\d{4}-\d{2}-\d{2}$", since_date.strip()) else since_date
-        cmd.extend(["--since", since_arg])
-    if until_date:
-        until_arg = f"{until_date} 23:59:59" if re.match(r"^\d{4}-\d{2}-\d{2}$", until_date.strip()) else until_date
-        cmd.extend(["--until", until_arg])
-    
+    cmd.extend(f"--author={pattern}" for pattern in author_patterns)
+    head = subprocess.run(
+        ["git", "-C", str(repo_path), "rev-parse", "--verify", "--quiet", "HEAD"],
+        capture_output=True, text=True,
+    )
+    if head.returncode == 0:
+        cmd.append(head.stdout.strip())
+
+    # Git's date filters use committer time. Walk the refs and compare author dates
+    # so rebases, imports, and clock differences cannot exclude in-range work.
     try:
-        output = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True)
+        output = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True, errors="replace")
     except subprocess.CalledProcessError:
         logger.warning(f"Failed to get commits from {repo_path}")
         return []
-    
-    if not output.strip():
-        return []
-    
+
     records = output.split("\x00")
     since_day = since_date[:10] if since_date else None
     until_day = until_date[:10] if until_date else None
-    i = 0
-    while i < len(records) - 1:
-        sha = records[i].strip()
-        author = records[i + 1].strip()
-        email = records[i + 2].strip()
-        date = records[i + 3].strip()
-        message = records[i + 4].strip()
-        i += 5
-        
+    for i in range(0, len(records) - 1, 6):
+        sha, author, email, date, parents, message = records[i:i + 6]
+        message = message.strip()
+
         if not sha or not date or sha in seen_shas:
             continue
 
-        # Git's --since/--until filtering is based on the committer timestamp,
-        # while this report groups work by author date. Enforce the requested
-        # calendar range against the date that will actually be reported.
         author_day = date[:10]
         if (since_day and author_day < since_day) or (until_day and author_day > until_day):
             continue
@@ -198,42 +186,21 @@ def get_commits_for_repo(
         if is_excluded_co_authored(message, excluded_co_authors):
             continue
         
-        # Determine if merge commit
-        is_merge = False
-        files_changed = 0
-        lines_added = 0
-        lines_removed = 0
-        
-        try:
-            parents = subprocess.check_output(
-                ["git", "-C", str(repo_path), "rev-list", sha, "--parents", "-n", "1"],
-                stderr=subprocess.DEVNULL,
-                text=True
-            ).split()
-            is_merge = len(parents) > 2
-            
-            if not is_merge:
-                diff_output = subprocess.check_output(
-                    ["git", "-C", str(repo_path), "diff-tree", "--no-commit-id", "--numstat", sha],
-                    stderr=subprocess.DEVNULL,
-                    text=True
-                )
-                for line in diff_output.strip().split("\n"):
-                    if not line:
-                        continue
-                    parts = line.split("\t")
-                    if len(parts) >= 2:
-                        try:
-                            added = int(parts[0]) if parts[0] != "-" else 0
-                            removed = int(parts[1]) if parts[1] != "-" else 0
-                            lines_added += added
-                            lines_removed += removed
-                            files_changed += 1
-                        except ValueError:
-                            pass
-        except subprocess.CalledProcessError:
-            pass
-        
+        is_merge = len(parents.split()) > 1
+        files_changed = lines_added = lines_removed = 0
+        if not is_merge:
+            diff_result = subprocess.run(
+                ["git", "-C", str(repo_path), "diff-tree", "--root", "-r", "--no-commit-id", "--numstat", sha],
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
+            for line in diff_result.stdout.splitlines():
+                added, removed, _ = line.split("\t", 2)
+                files_changed += 1
+                lines_added += int(added) if added != "-" else 0
+                lines_removed += int(removed) if removed != "-" else 0
+
         # Accurate ticket extraction:
         # 1. First check commit message
         ticket = extract_ticket_from_text(message)
@@ -335,17 +302,26 @@ def main():
         found = []
         skip_dirs = {".git", "node_modules", "build", "dist", ".next", ".turbo", "venv", ".venv", "__pycache__"}
         for root, dirs, files in os.walk(search_target):
-            if ".git" in dirs or ".git" in files:
+            if ".git" in dirs or ".git" in files or ({"HEAD", "objects", "refs"} <= set(dirs + files)):
                 found.append(Path(root))
-                dirs[:] = []
-                continue
-            dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+            dirs[:] = [d for d in dirs if d not in skip_dirs]
         return sorted(found)
 
     repos_by_path: Dict[str, Path] = {}
     for target in targets:
         for repo in find_git_repos(target):
             repos_by_path[str(repo.resolve())] = repo
+    # Registered worktrees can be outside the scanned folders or detached.
+    for repo in list(repos_by_path.values()):
+        result = subprocess.run(
+            ["git", "-C", str(repo), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True, text=True,
+        )
+        for field in result.stdout.split("\x00"):
+            if field.startswith("worktree "):
+                path = Path(field.removeprefix("worktree "))
+                if path.is_dir():
+                    repos_by_path[str(path.resolve())] = path
     repos = [repos_by_path[path] for path in sorted(repos_by_path)]
 
     if not repos:
