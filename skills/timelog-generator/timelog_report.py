@@ -3,10 +3,10 @@
 timelog_report.py - Generate delivery-focused daily time logs and scan results
 
 Requirements:
-- Group by Date (descending)
-- Inside each day, group tickets by Repository Name
-- If > 5 tickets in a day, group similar tickets into comma-separated IDs
-- Bullet points focus on delivery/user story (roughly 3 points +/- 1-2)
+- Group by Date (ascending)
+- Combine work on the same ticket across repositories
+- Preserve separate Jira tickets across repositories
+- Shortlist outcomes and context for reviewer-facing summaries
 - Quantized hours in multiples of 0.5h, exactly 8h per working day
 - Support weekend shifting (Friday or Monday)
 """
@@ -57,6 +57,7 @@ def is_delivery_focused(line: str) -> bool:
         "attempt 11",
         "attempt 12",
         "merge branch",
+        "merge commit",
         "merge pull request",
         "merged changes for",
         "wip:",
@@ -67,12 +68,9 @@ def is_delivery_focused(line: str) -> bool:
         "send system_error",
         "q4 struck by",
         "rebuild brief.json",
-        " step ",
         "record the verification",
         "record the run",
         "record the port",
-        "plan the ",
-        "docs:",
         "chore(parity):",
         "record published milestone",
         "record pushed milestone",
@@ -87,24 +85,18 @@ def is_delivery_focused(line: str) -> bool:
     return not any(p in lower for p in noise_patterns)
 
 
-def outcome_summary(line: str) -> str:
-    """Turn a commit-like summary into a short delivered-outcome statement."""
-    transformations = [
-        (r"^add(?:ed)?\s+", "Delivered "),
-        (r"^fix(?:ed)?\s+", "Resolved "),
-        (r"^update(?:d)?\s+", "Improved "),
-        (r"^improve(?:d)?\s+", "Improved "),
-        (r"^migrat(?:e|ed|ing)\s+", "Migrated "),
-        (r"^enable(?:d)?\s+", "Enabled "),
-        (r"^allow(?:ed)?\s+", "Enabled "),
-        (r"^harden(?:ed)?\s+", "Hardened "),
-        (r"^remov(?:e|ed|ing)\s+", "Removed "),
-        (r"^resolv(?:e|ed|ing)\s+", "Resolved "),
-    ]
-    for pattern, replacement in transformations:
-        if re.match(pattern, line, flags=re.IGNORECASE):
-            return re.sub(pattern, replacement, line, count=1, flags=re.IGNORECASE).rstrip(".") + "."
-    return f"Delivered {line[:1].lower() + line[1:].rstrip('.')} .".replace(" .", ".")
+MINOR_MAINTENANCE = re.compile(
+    r"^(?:update|refresh|regenerate|sync) (?:the )?(?:[\w.-]+ )?lockfiles?\b"
+    r"|^(?:fix|remove|clean up|sort) (?:the )?(?:unused )?(?:imports?|lint(?: errors?)?)\b"
+    r"|^(?:format|reformat) (?:the )?code\b"
+    r"|^(?:run|apply) (?:the )?(?:linter|formatter)\b",
+    re.IGNORECASE,
+)
+REVIEW_CONTEXT = re.compile(
+    r"\b(?:investigat\w*|diagnos\w*|block(?:ed|er|ing)|fail(?:ed|ing|ure)|"
+    r"submi(?:t|tted)|releas(?:e|ed)|deploy(?:ed)?|verif(?:y|ied)|hand[ -]?over)\b",
+    re.IGNORECASE,
+)
 
 
 def clean_commit_for_jira(msg: str) -> str:
@@ -149,38 +141,32 @@ def clean_commit_for_jira(msg: str) -> str:
     return first_line
 
 
-def extract_delivery_bullets(commits: List[Dict[str, Any]], target_points: int = 3) -> List[str]:
-    """Extract roughly 3 (+/- 1-2) high-value deliverable summaries from commits."""
-    candidates = []
+def extract_delivery_bullets(commits: List[Dict[str, Any]]) -> List[str]:
+    """Shortlist progress and work that explains elapsed time for the draft."""
+    outcomes = []
+    review_context = []
     seen = set()
-    
-    for c in commits:
-        cleaned = clean_commit_for_jira(c.get("message", ""))
-        if not cleaned:
+
+    for commit in sorted(commits, key=lambda item: item.get("date", ""), reverse=True):
+        message = commit.get("message", "")
+        subject = message.partition("\n")[0]
+        cleaned = clean_commit_for_jira(message)
+        normalized = " ".join(re.findall(r"\w+", cleaned.casefold()))
+        if not normalized or normalized in seen:
             continue
-        
-        # Deduplicate
-        norm = re.sub(r"[^a-zA-Z0-9]", "", cleaned.lower())[:35]
-        if norm in seen:
+        if not is_delivery_focused(subject) or not is_delivery_focused(cleaned):
             continue
-        seen.add(norm)
-        
-        is_priority = is_delivery_focused(cleaned)
-        candidates.append((cleaned, is_priority))
-    
-    # Prioritize high-signal delivery statements over noise
-    priority_items = [item[0] for item in candidates if item[1]]
-    fallback_items = [item[0] for item in candidates if not item[1]]
-    
-    selected = priority_items[:target_points]
-    if len(selected) < target_points and fallback_items:
-        needed = target_points - len(selected)
-        selected.extend(fallback_items[:needed])
-    
-    if not selected:
-        selected = ["Delivered planned feature implementation and validated end-to-end tests."]
-    
-    return [outcome_summary(s) for s in selected[:target_points]]
+        if MINOR_MAINTENANCE.search(cleaned):
+            continue
+        seen.add(normalized)
+        if REVIEW_CONTEXT.search(cleaned):
+            review_context.append(cleaned)
+        else:
+            outcomes.append(cleaned)
+
+    # Include the main change and leave room for a blocker, check, or release step.
+    shortlist = outcomes[:1] + review_context + outcomes[1:]
+    return [item.rstrip(".") + "." for item in shortlist[:3]]
 
 
 def allocate_8h_quantized(item_weights: Dict[str, float]) -> Dict[str, float]:
@@ -222,71 +208,6 @@ def allocate_8h_quantized(item_weights: Dict[str, float]) -> Dict[str, float]:
         alloc[top_it] = max(0.5, alloc[top_it] + diff)
     
     return alloc
-
-
-def group_similar_tickets_in_day(repo_tickets: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """
-    If a day has many tickets (>5 total), cluster similar tickets together.
-    Returns a list of ticket group objects with header and combined commits.
-    """
-    total_tickets = sum(len(tickets) for tickets in repo_tickets.values())
-    groups = []
-    
-    for repo, tickets_dict in repo_tickets.items():
-        if total_tickets <= 5:
-            # Keep tickets individually
-            for ticket, commits in tickets_dict.items():
-                groups.append({
-                    "repo": repo,
-                    "header": ticket,
-                    "commits": commits,
-                    "weight": sum(float(c.get("estimated_hours", 0.5)) for c in commits)
-                })
-        else:
-            # Group tickets by topic / similarity if multiple related tickets exist
-            # Check for cluster keywords or merge tickets with shared messages
-            clusters: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"tickets": set(), "commits": [], "weight": 0.0})
-            
-            for ticket, commits in tickets_dict.items():
-                # Extract key topic
-                first_msg = commits[0].get("message", "").lower() if commits else ""
-                if "tank" in first_msg or "matrix" in first_msg or "layout" in first_msg:
-                    topic = "Tank Fill & Matrix Layouts"
-                elif "power-switch" in first_msg or "alarm" in first_msg:
-                    topic = "Power Switch Controls"
-                elif "parity-watch" in first_msg or "missing-feature" in first_msg:
-                    topic = "Parity Watch & Automation"
-                elif "slack" in first_msg:
-                    topic = "Slack Notifications"
-                else:
-                    topic = ticket if bool(re.match(r"^[A-Z][A-Z0-9]*-\d+$", ticket)) else "Feature Enhancements"
-                
-                clusters[topic]["tickets"].add(ticket)
-                clusters[topic]["commits"].extend(commits)
-                clusters[topic]["weight"] += sum(float(c.get("estimated_hours", 0.5)) for c in commits)
-            
-            for topic, data in clusters.items():
-                sorted_tickets = sorted(data["tickets"])
-                ticket_ids = [t for t in sorted_tickets if re.match(r"^[A-Z][A-Z0-9]*-\d+$", t)]
-                other_names = [t for t in sorted_tickets if not re.match(r"^[A-Z][A-Z0-9]*-\d+$", t)]
-                
-                if ticket_ids and topic not in ticket_ids:
-                    header = f"{', '.join(ticket_ids)} ({topic})"
-                elif ticket_ids:
-                    header = ", ".join(ticket_ids)
-                elif other_names:
-                    header = ", ".join(other_names[:2])
-                else:
-                    header = topic
-                
-                groups.append({
-                    "repo": repo,
-                    "header": header,
-                    "commits": data["commits"],
-                    "weight": data["weight"]
-                })
-    
-    return groups
 
 
 def parse_existing_daily_blocks(file_path: Path) -> Dict[str, str]:
@@ -339,6 +260,7 @@ class TimeLogProcessor:
             lambda: defaultdict(lambda: defaultdict(list))
         )
         self.by_month: Dict[str, List[str]] = defaultdict(list)
+        self.unallocated: List[Tuple[str, str, List[str]]] = []
     
     def _shift_weekend_date(self, date_str: str) -> str:
         """Shift Saturday/Sunday to Friday or Monday, or keep separate if requested."""
@@ -364,7 +286,9 @@ class TimeLogProcessor:
             date_str = self._shift_weekend_date(raw_date_str)
             repo = commit.get("repository", "general")
             raw_ticket = commit.get("ticket_id", "").strip()
-            ticket = raw_ticket if raw_ticket else clean_commit_for_jira(commit.get("message", "")) or "General Updates"
+            ticket = raw_ticket if raw_ticket else clean_commit_for_jira(commit.get("message", "")) or "General work"
+            if commit.get("ticket_match") == "needs_review":
+                ticket = f"Ticket to confirm – {ticket}"
             
             self.by_date_repo_ticket[date_str][repo][ticket].append(commit)
             
@@ -394,33 +318,32 @@ class TimeLogProcessor:
                 formatted_date = day_obj.strftime("%B %d, %Y")
                 
                 day_section = [f"## {formatted_date}"]
-                repo_tickets = self.by_date_repo_ticket[date_str]
-                
-                # Group similar tickets if > 5 tickets in day
-                ticket_groups = group_similar_tickets_in_day(repo_tickets)
-                
-                # Combine same ticket/feature across repositories and worktrees.
-                combined_groups: Dict[str, Dict[str, Any]] = {}
-                for group in ticket_groups:
-                    existing = combined_groups.setdefault(group["header"], {
-                        "header": group["header"], "commits": [], "weight": 0.0
-                    })
-                    existing["commits"].extend(group["commits"])
-                    existing["weight"] += group["weight"]
+                ticket_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+                for repo_tickets in self.by_date_repo_ticket[date_str].values():
+                    for ticket, commits in repo_tickets.items():
+                        ticket_groups[ticket].extend(commits)
 
-                ticket_groups = list(combined_groups.values())
-
-                # Allocate exactly 8.0h in 0.5h increments.
-                weights = {g["header"]: g["weight"] for g in ticket_groups}
+                # Days have 16 half-hour slots. Keep explicit tickets ahead of
+                # tentative features when every group cannot receive a slot.
+                weights = {
+                    ticket: sum(float(c.get("estimated_hours", 0.5)) for c in commits)
+                    for ticket, commits in ticket_groups.items()
+                }
+                if len(weights) > 16:
+                    ordered = sorted(weights, key=lambda ticket: (
+                        bool(re.fullmatch(r"[A-Z][A-Z0-9]*-[0-9]+", ticket)), weights[ticket]
+                    ), reverse=True)
+                    for ticket in ordered[16:]:
+                        self.unallocated.append((date_str, ticket, extract_delivery_bullets(ticket_groups[ticket])))
+                    weights = {ticket: weights[ticket] for ticket in ordered[:16]}
                 allocated = allocate_8h_quantized(weights)
-                ticket_groups.sort(key=lambda g: allocated.get(g["header"], 0.0), reverse=True)
 
                 entries = []
-                for group in ticket_groups:
-                    hours_str = format_hours(allocated.get(group["header"], 0.5))
-                    bullets = extract_delivery_bullets(group["commits"])
+                for ticket in sorted(allocated, key=allocated.get, reverse=True):
+                    hours_str = format_hours(allocated[ticket])
+                    bullets = extract_delivery_bullets(ticket_groups[ticket]) or ["Review the scan evidence for any progress worth recording."]
                     bullets_str = "\n".join(f"  - {b}" for b in bullets)
-                    entries.append(f"### {group['header']}: {hours_str}\n{bullets_str}")
+                    entries.append(f"### {ticket}: {hours_str}\n{bullets_str}")
 
                 if entries:
                     day_section.append("\n\n".join(entries))
@@ -534,6 +457,27 @@ class TimeLogProcessor:
             for ticket, count in top_tickets:
                 lines.append(f"- **{ticket}**: {count} commits")
         
+        needs_review = [commit for commit in self.commits if commit.get("ticket_match") == "needs_review"]
+        if needs_review:
+            lines.append("\n## Ticket matches to review")
+            for commit in needs_review:
+                subject = commit.get("message", "").partition("\n")[0]
+                evidence = ", ".join(
+                    f"{source} ({', '.join(keys)})"
+                    for source, keys in commit.get("ticket_evidence", {}).items() if keys
+                )
+                titles = ", ".join(
+                    f"{key} ({title})" for key, title in commit.get("jira_candidate_titles", {}).items()
+                )
+                suffix = f" — {evidence}" if evidence else ""
+                if titles:
+                    suffix += f" — Jira matches {titles}"
+                lines.append(f"- `{commit.get('sha', '')[:12]}` {subject}{suffix}")
+        if self.unallocated:
+            lines.append("\n## Work without a half-hour slot")
+            for day, ticket, bullets in self.unallocated:
+                details = f" — {' '.join(bullets)}" if bullets else ""
+                lines.append(f"- {day} · {ticket}{details}")
         lines.append("")
         
         with open(summary_file, "w") as f:

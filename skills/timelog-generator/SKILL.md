@@ -73,7 +73,7 @@ data/
 
 1. **`data/daily-summaries/`**:
    - Contains monthly daily time logs named `YYYY-MM-daily-time-log.md`.
-   - Formatted in plain English grouped by date (descending) with clean bullet points and quantized hours.
+   - Formatted in plain English grouped by date (ascending) with clean bullet points and quantized hours.
 
 2. **`data/scan-results/`**:
    - Contains machine-readable scan data named `YYYY-MM-scan-result.json`.
@@ -126,53 +126,23 @@ The LLM and generator **MUST strictly adhere** to the following format.
    - Total hours per working day MUST equal exactly **8h**.
 4. **Bullet Points**:
    - Indented by 2 spaces (`  - `).
-   - Use one concise, outcome-focused sentence per item. State what became available, reliable, resolved, or delivered—not plans, records, baselines, or implementation steps.
+   - Write one or two plain-English sentences for the ticket as a whole. Lead with the latest progress or result and name the part of the product it affects. Add the blocker, decision, rework, testing, or release step that helps explain the time spent, where supported by the evidence. Use a short second bullet when it makes a separate outcome easier to read.
+   - Combine commits that contributed to the same outcome. Skip routine chores, formatting, and internal cleanup. A short phrase such as “also made minor layout and wording adjustments” is enough when the adjustments matter to the reviewer. Keep a small fix if it affected customers or unblocked delivery.
+   - Use verbs that reflect the actual stage: investigated, implemented, verified, submitted for review, or released. Replace implementation names and acronyms with behaviour the product team can recognise. Include a specific blocker and its effect when they are known.
 5. **No Markdown Clutter**:
    - Use only the required level-2 date and level-3 item headings—no document title, hourly subtotal tables, or commit count annotations.
    - Blank lines separate ticket items and dates.
 
-### Reference Template
+### Example
 
 ```markdown
-## March 08, 2026
-### <Ticket id> or <short summary if ticket id not available>: 2h
-  - work summary in plain english, preferably in bullet points +/- 3 points
+## October 16, 2026
 
-### <Ticket id> or <short summary if ticket id not available>: 4h
-  - work summary in plain english focus on user story, preferably in bullet points +/- 3 points
+### IN-2569: 5h
+  - Ran the full mobile test suite and fixed issues it uncovered. Submitted the app to Google Play and Apple’s App Store for review.
 
-## March 07, 2026
-### <Ticket id> or <short summary if ticket id not available>: 3h
-  - work summary in plain english, preferably in bullet points +/- 3 points
-
-### <Ticket id> or <short summary if ticket id not available>: 3h
-  - work summary in plain english focus on user story, preferably in bullet points +/- 3 points
-```
-
-### Example Concrete Output
-
-```markdown
-## August 14, 2026
-### PROJ-1234: 4h
-  - Added shortlist evaluation for missing feature finder based on repo patterns
-  - Streamlined work queue transition rules for automated parity reviews
-
-### Consolidate TankFillSourceSummary icon-only into compact mode: 1.5h
-  - Consolidated TankFillSourceSummary icon-only interfaces into shared UI kit components
-  - Fixed SVG alignment and responsive text rendering
-
-### PROJ-1001: 1h
-  - Documented verification baseline context and learnings for web port #2596
-  - Validated test suite passes against staging worktree
-
-### PROJ-1002: 0.5h
-  - Restricted MatrixLayout upTo rules and responsive breakpoints across device screens
-
-### PROJ-1003: 0.5h
-  - Adapted matrix layout density for compact screen widths down to 264px
-
-### PROJ-1004: 0.5h
-  - Refactored icon-only interface props across status widgets
+### IN-2663: 3h
+  - Investigated the rise in map costs, identified likely causes, and outlined changes to reduce unnecessary map loads.
 ```
 
 ---
