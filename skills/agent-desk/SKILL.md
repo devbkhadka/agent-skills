@@ -12,7 +12,9 @@ and exits with a code that tells you what to do next.
 Words have one meaning here: a **Workstream** is the unit of work (usually `<repo>:<branch>`), a
 **Session** is your run, an **Update** is a one-line progress note, an **Ask** is something that needs
 the user (kind `question` or `risk`), a **Reply** is the user's response (`answer` or `clarify`), and a
-**Detail** is text you add to the same Ask after a `clarify`.
+**Detail** is text you add to the same Ask after a `clarify`. A **Tag** is an optional sub-feature label
+inside a Workstream, a **Chat** is the Workstream's quick back-and-forth with the user, and a **Post** is
+one entry in a Chat, from the user or you (never a "message").
 
 Artifact review uses its own words, never Reply or Detail. An **Artifact** is a markdown or HTML file you
 submit for review, identified by `art_<n>`. A **Revision** is one immutable snapshot of it, taken
@@ -24,16 +26,18 @@ the whole Artifact), `thr_<n>`. A **Comment** is one message in a Thread, from `
 ## Commands
 
 ```bash
-agent-desk start --agent claude|codex|agy --title "short title of the task" [--workstream NAME]
-agent-desk update "one-line status" [--body TEXT]
-agent-desk ask "question" [--risk] [--choices a,b,c] [--no-wait]
+agent-desk start --agent claude|codex|agy --title "short title of the task" [--workstream NAME [--separate]]
+agent-desk update "one-line status" [--body TEXT] [--tag NAME]
+agent-desk ask "question" [--risk] [--choices a,b,c] [--no-wait] [--tag NAME]
 agent-desk detail <ask-id> "more detail"
 agent-desk wait <ask-id>
+agent-desk chat "text" [--tag NAME]
+agent-desk listen
 agent-desk inbox
 agent-desk withdraw <ask-id...>
 agent-desk withdraw --all
 agent-desk withdraw art_<n...>
-agent-desk submit <path> [--title T] [--kind K] [--no-wait]
+agent-desk submit <path> [--title T] [--kind K] [--no-wait] [--tag NAME]
 agent-desk reviews [art_<n>] [--wait]
 agent-desk comment <thr_id> "text" [--resolve] [--wait]
 agent-desk end [--summary TEXT]
@@ -41,11 +45,22 @@ agent-desk end [--summary TEXT]
 
 Every command except `start` also takes `--session ID`.
 
+**Tags.** `--tag NAME` on `update`, `ask`, `submit` and `chat` groups items by sub-feature inside a
+Workstream; the user filters by Tag tabs on the page. Tags are case-insensitive and at most 40
+characters. Use one stable short Tag per sub-feature (`auth`, `migrations`).
+
 ## 1. Start a Session
 
-Run `agent-desk start` once, before any other call. Pass `--agent` for the harness you are in. On
-`main`/`master` or outside git, pass `--workstream <short-name>` from your task; otherwise the
-Workstream is `<repo>:<branch>`.
+Run `agent-desk start` once, before any other call. Pass `--agent` for the harness you are in.
+
+- **On any other branch** the Workstream is always `<repo>:<branch>`, where repo is the main
+  checkout's folder name (the same from every git worktree). `--workstream NAME` there is ignored
+  with a stderr note unless you also pass `--separate`; pass `--separate` only when the user asked for
+  separate Workstreams on the same branch.
+- **On `main`/`master` or outside git**, pass `--workstream <short-name>` from your task.
+
+The page shows a branch Workstream as a short title (the branch minus its issue key) over an
+`issue key · repo · folder` caption.
 
 `start` prints the Session id (`ses_<n>`), then the Workstream line, then any **open Asks left by
 earlier Sessions** of this Workstream (`ask_<n> (kind): text`). Any Session of the Workstream may
@@ -92,7 +107,7 @@ The call waits for the Reply (up to 9 minutes) and then exits. Act on its exit c
 
 ## 4. Long-running commands, per agent
 
-`ask`, `wait`, `detail`, `submit` (without `--no-wait`), `reviews --wait` and `comment --wait` block for up to 9 minutes (540 s), below every agent's shell limit.
+`ask`, `wait`, `detail`, `listen`, `submit` (without `--no-wait`), `reviews --wait` and `comment --wait` block for up to 9 minutes (540 s), below every agent's shell limit.
 
 - **Claude Code:** run them with the Bash tool parameter `timeout: 600000`. Without it the Bash tool
   moves the command to the background after 120 s; you are then notified when it completes, and you
@@ -107,7 +122,7 @@ The call waits for the Reply (up to 9 minutes) and then exits. Act on its exit c
 **Long waits.** If you have other useful work, raise the Ask with `--no-wait`: it prints the
 `ask-id` and exits 0 at once. Carry on, then run `agent-desk inbox` (or `agent-desk wait <ask-id>`)
 later. `inbox` prints every answer in your Workstream not yet received, whichever Session raised the
-Ask, and marks each received.
+Ask, plus each unreceived user Post as `post_<n> (chat): text`, and marks each received.
 
 ## 5. Withdraw Asks you no longer need
 
@@ -210,6 +225,23 @@ Resolving every Thread does not approve the Artifact. Only the user approves. Re
 To fetch Reviews without a listener, run `agent-desk reviews` (every unreceived Review in your
 Workstream, marked received) or `agent-desk reviews art_<n>`. Add `--wait` to block as `submit` does.
 Withdraw an obsolete Artifact with `agent-desk withdraw art_<n>`.
+
+## 8. Chat with the user
+
+`agent-desk chat "Tests green; want the flag removed too?" [--tag NAME]` adds your Post to the
+Workstream's Chat and prints its `post_<n>` id. Chat is for quick back-and-forth; decisions still go
+through an Ask.
+
+`agent-desk listen` waits (up to 9 minutes) for the user's next Posts, prints each as `post_<n>: text`
+and marks them received. Listen when the user tells you to listen or chat, or after a Post of yours
+that expects an answer. The user may archive a Chat; listening carries on into the new Chat.
+
+| Exit | Meaning | Next step |
+| :-- | :-- | :-- |
+| 0 | got Posts | stdout is the user's Posts. Act on them. |
+| 2 | timed out | Nobody posted. Run `agent-desk listen` again if you still wait on the user; else carry on. |
+| 4 | Workstream closed | The user closed the Workstream. No Posts are coming. Stop listening. |
+| 1 | error | Read the message. `a newer agent-desk listen took over this wait` → another call holds the wait; do not re-run this one. |
 
 ## Setup (once per machine)
 

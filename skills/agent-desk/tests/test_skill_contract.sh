@@ -3,7 +3,8 @@
 #
 # Static checks (always): frontmatter, every command of the agent-desk CLI surface, the closed exit-code
 # set 0-4 with each code's next step, per-agent long-command guidance, Session id resolution, carried-over
-# open Asks, Workstream-wide inbox, bulk withdraw, Artifact Review (submit/reviews/comment surface and
+# open Asks, Workstream-wide inbox, bulk withdraw, Workstream identity, Tags, Chat (chat/listen and listen
+# exit codes), Artifact Review (submit/reviews/comment surface and
 # exit codes, including the clarify verdict's exit 5), and the exact domain vocabulary (no synonyms).
 #
 # Drift check (when a CLI is available): set AGENT_DESK_CLI to the CLI entry (e.g.
@@ -42,12 +43,12 @@ for agent in 'Claude Code' 'Codex' 'AGY'; do
 done
 
 # --- CLI surface ---------------------------------------------------------------------------------
-COMMANDS=(start update ask detail wait inbox withdraw end submit reviews comment)
+COMMANDS=(start update ask detail wait inbox withdraw end submit reviews comment chat listen)
 for cmd in "${COMMANDS[@]}"; do
   has_re "agent-desk ${cmd}( |\$|\`)" || fail "surface: 'agent-desk ${cmd}' not documented"
 done
 has_cmd 'agent-desk start --agent claude|codex|agy --title' || fail "surface: start --agent claude|codex|agy --title"
-has_cmd '[--workstream NAME]' || fail "surface: start --workstream"
+has_cmd '[--workstream NAME [--separate]]' || fail "surface: start --workstream NAME [--separate]"
 has_cmd 'agent-desk update "one-line status" [--body TEXT]' || fail "surface: update --body"
 has_cmd 'agent-desk ask "question" [--risk] [--choices a,b,c] [--no-wait]' || fail "surface: ask flags"
 has_cmd 'agent-desk detail <ask-id> "more detail"' || fail "surface: detail <ask-id>"
@@ -56,6 +57,20 @@ has_cmd 'agent-desk withdraw <ask-id...>' || fail "surface: withdraw <ask-id...>
 has_cmd 'agent-desk withdraw --all' || fail "surface: withdraw --all"
 has_cmd 'agent-desk end [--summary TEXT]' || fail "surface: end --summary"
 has '--session ID' || fail "surface: --session ID"
+has_cmd 'agent-desk chat "text" [--tag NAME]' || fail "surface: chat \"text\" [--tag NAME]"
+has_cmd 'agent-desk listen' || fail "surface: listen"
+for cmd in update ask submit; do
+  grep -E "^agent-desk ${cmd} " <<<"$COMMAND_BLOCK" | grep -qF -- '[--tag NAME]' || fail "surface: ${cmd} [--tag NAME]"
+done
+
+# --- Workstream identity and Tags ----------------------------------------------------------------
+START_SECTION="$(sed -n '/^## 1\. Start a Session/,/^## 2\./p' <<<"$SKILL")"
+grep -qF -- '--separate' <<<"$START_SECTION" || fail "workstream: --separate not explained in Start a Session"
+grep -qi 'ignored' <<<"$START_SECTION" || fail "workstream: --workstream ignored on a branch without --separate not stated"
+grep -qi 'worktree' <<<"$START_SECTION" || fail "workstream: repo is the same from every git worktree not stated"
+grep -qF 'issue key' <<<"$START_SECTION" || fail "workstream: issue-key title/caption not described"
+grep -A3 -F '**Tags.**' <<<"$SKILL" | tr '\n' ' ' | grep -qi 'case-insensitive' || fail "tag: case-insensitive not stated"
+grep -A3 -F '**Tags.**' <<<"$SKILL" | tr '\n' ' ' | grep -qF '40' || fail "tag: 40-character limit not stated"
 
 # --- Exit codes: closed set 0-4, each with its next step ----------------------------------------
 EXIT_ROWS="$(grep -E '^\| `[0-9]+` \|' <<<"$SKILL")"
@@ -98,7 +113,7 @@ grep -A3 -F '## 4. Long-running' <<<"$SKILL" | tr '\n' ' ' | grep -qF 'submit` (
 sed -n '/^## 1\. Start a Session/,/^## 2\./p' <<<"$SKILL" | grep -qF 'unreceived Reviews' || fail "review: start does not list Artifacts with unreceived Reviews"
 
 # Submit exit codes use plain digits, so the Ask table above remains the only backticked 0-4 table.
-REVIEW_SECTION="$(sed -n '/^## 7\. Submit an Artifact for review/,/^## Setup/p' <<<"$SKILL")"
+REVIEW_SECTION="$(sed -n '/^## 7\. Submit an Artifact for review/,/^## 8\./p' <<<"$SKILL")"
 REVIEW_EXIT_ROWS="$(grep -E '^\| [0-9] \|' <<<"$REVIEW_SECTION")"
 review_codes="$(sed -E 's/^\| ([0-9]) \|.*/\1/' <<<"$REVIEW_EXIT_ROWS" | tr '\n' ' ')"
 [ "$review_codes" = "0 3 5 2 4 1 " ] || fail "submit exit codes: table rows are '${review_codes}', expected exactly 0 3 5 2 4 1"
@@ -115,6 +130,23 @@ review_row 4 | grep -qi 'withdrawn' || fail "submit exit 4: does not say withdra
 review_row 4 | grep -qi 'closed' || fail "submit exit 4: does not say closed"
 review_row 1 | grep -qi 'error' || fail "submit exit 1: does not say error"
 grep -qF 'Never re-submit' <<<"$REVIEW_SECTION" || fail "submit exit 2: does not forbid re-submitting to keep waiting"
+
+# --- Chat: chat / listen (plain-digit exit table in section 8) ----------------------------------
+has '## 8. Chat with the user' || fail "chat: 'Chat with the user' section missing"
+CHAT_SECTION="$(sed -n '/^## 8\. Chat with the user/,/^## Setup/p' <<<"$SKILL")"
+LISTEN_EXIT_ROWS="$(grep -E '^\| [0-9] \|' <<<"$CHAT_SECTION")"
+listen_codes="$(sed -E 's/^\| ([0-9]) \|.*/\1/' <<<"$LISTEN_EXIT_ROWS" | tr '\n' ' ')"
+[ "$listen_codes" = "0 2 4 1 " ] || fail "listen exit codes: table rows are '${listen_codes}', expected exactly 0 2 4 1"
+listen_row() { grep -E "^\| $1 \|" <<<"$LISTEN_EXIT_ROWS"; }
+listen_row 0 | grep -qi 'Posts' || fail "listen exit 0: does not say got Posts"
+listen_row 2 | grep -qi 'timed out' || fail "listen exit 2: does not say timed out"
+listen_row 2 | grep -qF 'agent-desk listen' || fail "listen exit 2: next step is not 'agent-desk listen'"
+listen_row 4 | grep -qi 'closed' || fail "listen exit 4: does not say Workstream closed"
+listen_row 1 | grep -qi 'error' || fail "listen exit 1: does not say error"
+listen_row 1 | grep -qi 'newer' || fail "listen exit 1: does not cover 'a newer listen took over'"
+grep -qi 'decisions still go' <<<"$CHAT_SECTION" || fail "chat: decisions must still go through an Ask"
+grep -qi 'archive' <<<"$CHAT_SECTION" || fail "chat: archived Chat behaviour not stated"
+has 'post_<n> (chat): text' || fail "inbox: unreceived Posts line not documented"
 
 # Acting on the A4 block: edit + submit, resolve via comment, ask back via comment --wait.
 has 'agent-desk comment thr_7 "Switched to branch deploy in §3" --resolve' || fail "review: resolve example missing"
@@ -145,7 +177,7 @@ grep -A6 -F '## 5. Withdraw Asks you no longer need' <<<"$SKILL" | grep -qF 'age
 grep -A6 -F '## 5. Withdraw Asks you no longer need' <<<"$SKILL" | grep -qi 'no longer needed\|obsolete\|clutter' || fail "withdraw: proactive cleanup when no longer needed missing"
 
 # --- Exact vocabulary ----------------------------------------------------------------------------
-for term in Workstream Session Update Ask Reply Detail Artifact Revision Thread Comment Review; do
+for term in Workstream Session Update Ask Reply Detail Artifact Revision Thread Comment Review Tag Chat Post; do
   grep -qE "\\b${term}\\b" <<<"$SKILL" || fail "vocabulary: '$term' never used"
 done
 for kind in question risk answer clarify; do
@@ -180,10 +212,11 @@ if [ "${#CLI[@]}" -gt 0 ]; then
   for cmd in "${COMMANDS[@]}"; do
     grep -qE "^\s*agent-desk ${cmd}( |\$)" <<<"$USAGE" || fail "drift: CLI usage has no 'agent-desk ${cmd}'"
   done
-  for flag in --agent --title --workstream --body --risk --choices --no-wait --session --all --summary; do
+  for flag in --agent --title --workstream --separate --tag --body --risk --choices --no-wait --session --all --summary; do
     grep -qF -- "$flag" <<<"$USAGE" || fail "drift: CLI usage has no '$flag'"
   done
   grep -qE 'Exit codes: 0 .*1 .*2 .*3 .*4 ' <<<"$USAGE" || fail "drift: CLI usage exit codes are not 0-4"
+  grep -qE 'listen: 0 .*2 .*4 .*1 ' <<<"$USAGE" || fail "drift: CLI usage listen exit codes are not 0, 2, 4, 1"
   echo "Drift check against: ${CLI[*]}"
 else
   echo "Drift check skipped: set AGENT_DESK_CLI or put agent-desk on PATH"
