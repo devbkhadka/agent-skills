@@ -13,8 +13,9 @@ Words have one meaning here: a **Workstream** is the unit of work (usually `<rep
 **Session** is your run, an **Update** is a one-line progress note, an **Ask** is something that needs
 the user (kind `question` or `risk`), a **Reply** is the user's response (`answer` or `clarify`), and a
 **Detail** is text you add to the same Ask after a `clarify`. A **Tag** is an optional sub-feature label
-inside a Workstream, a **Chat** is the Workstream's quick back-and-forth with the user, and a **Post** is
-one entry in a Chat, from the user or you (never a "message").
+inside a Workstream, a **Chat** is a quick back-and-forth with the user, about the whole Workstream or
+about one Artifact (a document Chat), and a **Post** is one entry in a Chat, from the user or you (never
+a "message").
 
 Artifact review uses its own words, never Reply or Detail. An **Artifact** is a markdown or HTML file you
 submit for review, identified by `art_<n>`. A **Revision** is one immutable snapshot of it, taken
@@ -31,7 +32,7 @@ agent-desk update "one-line status" [--body TEXT] [--tag NAME]
 agent-desk ask "question" [--risk] [--choices a,b,c] [--no-wait] [--tag NAME]
 agent-desk detail <ask-id> "more detail"
 agent-desk wait <ask-id>
-agent-desk chat "text" [--tag NAME]
+agent-desk chat "text" [--tag NAME] [--artifact art_<n>]
 agent-desk listen
 agent-desk inbox
 agent-desk withdraw <ask-id...>
@@ -122,7 +123,8 @@ The call waits for the Reply (up to 9 minutes) and then exits. Act on its exit c
 **Long waits.** If you have other useful work, raise the Ask with `--no-wait`: it prints the
 `ask-id` and exits 0 at once. Carry on, then run `agent-desk inbox` (or `agent-desk wait <ask-id>`)
 later. `inbox` prints every answer in your Workstream not yet received, whichever Session raised the
-Ask, plus each unreceived user Post as `post_<n> (chat): text`, and marks each received.
+Ask, plus each unreceived user Post as `post_<n> (chat): text` (`post_<n> (chat) [art_<n>]: text` for a
+Post about a document), and marks each received.
 
 ## 5. Withdraw Asks you no longer need
 
@@ -235,6 +237,12 @@ through an Ask.
 `agent-desk listen` waits (up to 9 minutes) for the user's next Posts, prints each as `post_<n>: text`
 and marks them received. Listen when the user tells you to listen or chat, or after a Post of yours
 that expects an answer. The user may archive a Chat; listening carries on into the new Chat.
+
+**Document Chats.** The user can also chat about one Artifact from its review page. `listen` and
+`inbox` hear those Posts too, marked with the Artifact: `post_<n> [art_<n>]: text`. Answer in that
+document's Chat with `agent-desk chat --artifact art_<n> "text"`; a plain `chat` goes to the Workstream
+Chat. The Artifact must be in your Workstream (exit 1 otherwise). A document Chat is talk, not a
+Review: change the file and re-submit as section 7 says when the user asks for edits.
 
 | Exit | Meaning | Next step |
 | :-- | :-- | :-- |

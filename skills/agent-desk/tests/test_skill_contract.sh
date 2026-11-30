@@ -147,6 +147,10 @@ listen_row 1 | grep -qi 'newer' || fail "listen exit 1: does not cover 'a newer 
 grep -qi 'decisions still go' <<<"$CHAT_SECTION" || fail "chat: decisions must still go through an Ask"
 grep -qi 'archive' <<<"$CHAT_SECTION" || fail "chat: archived Chat behaviour not stated"
 has 'post_<n> (chat): text' || fail "inbox: unreceived Posts line not documented"
+has_cmd '[--artifact art_<n>]' || fail "surface: chat --artifact art_<n>"
+grep -qF 'post_<n> [art_<n>]: text' <<<"$CHAT_SECTION" || fail "chat: document Chat Posts in listen not documented"
+grep -qF 'agent-desk chat --artifact art_<n>' <<<"$CHAT_SECTION" || fail "chat: answering a document Chat not documented"
+has 'post_<n> (chat) [art_<n>]: text' || fail "inbox: document Chat Posts line not documented"
 
 # Acting on the A4 block: edit + submit, resolve via comment, ask back via comment --wait.
 has 'agent-desk comment thr_7 "Switched to branch deploy in §3" --resolve' || fail "review: resolve example missing"
