@@ -38,3 +38,7 @@ mcp-uninstall *args:
 # Run the install/status script tests against a temporary HOME.
 test:
     @pnpm run --silent test:scripts
+
+# Install the skills and agent-desk CLI into the running drover container (kept across drover updates).
+drover-install *args:
+    scripts/install-drover.sh "$@"
