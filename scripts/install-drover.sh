@@ -97,7 +97,9 @@ else
   echo "toolgate CLI not found at $toolgate_src (set TOOLGATE_SRC); skipping" >&2
 fi
 
-docker exec "$container" bash -c '
+# The quick-prompt port is machine-local (see quick_prompt_server.py); without it the client URL is not written.
+qp_port="${QUICK_PROMPT_PORT:-$(cat "${QUICK_PROMPT_HOME:-$HOME/.quick-prompt}/port" 2>/dev/null || true)}"
+docker exec -e QP_PORT="$qp_port" "$container" bash -c '
   set -e
   mkdir -p "$HOME/.config/agent-skills"
   cat > "$HOME/.config/agent-skills/env" <<EOF
@@ -105,6 +107,7 @@ docker exec "$container" bash -c '
 export CE_URL=http://host.docker.internal:4317
 export AGENT_DESK_URL=http://host.docker.internal:4318
 EOF
+  [ -z "$QP_PORT" ] || echo "export QUICK_PROMPT_URL=http://host.docker.internal:$QP_PORT" >> "$HOME/.config/agent-skills/env"
   line="[ -f ~/.config/agent-skills/env ] && . ~/.config/agent-skills/env"
   grep -qxF "$line" "$HOME/.bashrc" || echo "$line" >> "$HOME/.bashrc"'
 

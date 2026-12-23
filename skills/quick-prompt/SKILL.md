@@ -16,6 +16,11 @@ QP="$QUICK_PROMPT_DIR/scripts/quick_prompt.py"
 test -f "$QP" || exit 1
 ```
 
+**Remote library.** If `QUICK_PROMPT_URL` is set (it is inside the drover container, pointing at the host
+service), every command below, including `add`, `update`, and `remove`, reads and writes the host's library over HTTP
+with the same flags and exit codes. The service is `scripts/quick_prompt_server.py` (`serve`, `ensure`, `register`,
+`unregister`); `register` schedules it with mac-scheduler to start at login and be revived every 5 minutes.
+
 Errors go to stderr as one JSON object `{"error", "message", ...}`. Exit codes: `0` ok, `2` usage,
 `3` required values missing, `4` template not found, `5` template invalid.
 

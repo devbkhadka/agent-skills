@@ -3,6 +3,7 @@
 Quick Prompt: a global library of reusable prompt templates for agents.
 
 Templates live in $QUICK_PROMPT_HOME/templates/<name>.md (default ~/.quick-prompt).
+If QUICK_PROMPT_URL is set, the library is read and written through that quick_prompt_server.py instead.
 Each file is Markdown with a small frontmatter block:
 
     ---
@@ -37,6 +38,9 @@ import os
 import re
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 EXIT_OK = 0
@@ -355,6 +359,67 @@ class TemplateStore:
         return path
 
 
+class RemoteStore:
+    """A library served by quick_prompt_server.py (QUICK_PROMPT_URL)."""
+
+    _CODE_EXIT = {"not_found": EXIT_NOT_FOUND, "invalid_template": EXIT_INVALID}
+
+    def __init__(self, url, timeout=5):
+        self.url = url.rstrip("/")
+        self.timeout = timeout
+
+    def _get(self, path):
+        return self._request("GET", path)
+
+    def _request(self, method, path, body=None):
+        request = urllib.request.Request(f"{self.url}{path}", data=body, method=method,
+                                         headers={"Content-Type": "text/markdown; charset=utf-8"} if body is not None else {})
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+                return resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            try:
+                payload = json.loads(exc.read().decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                payload = {}
+            code = payload.pop("error", "remote_error")
+            message = payload.pop("message", f"service returned HTTP {exc.code}")
+            raise QuickPromptError(code, self._CODE_EXIT.get(code, EXIT_USAGE), message, **payload)
+        except (urllib.error.URLError, OSError) as exc:
+            raise QuickPromptError("service_unreachable", EXIT_USAGE, f"cannot reach quick-prompt service at {self.url}: {exc}")
+
+    def _name(self, name):
+        if not NAME_RE.match(name):
+            raise QuickPromptError("invalid_name", EXIT_USAGE, f"'{name}' is not a valid template name (kebab-case slug)")
+        return urllib.parse.quote(name)
+
+    def load(self, name):
+        return json.loads(self._get(f"/templates/{self._name(name)}"))
+
+    def raw(self, name):
+        return self._get(f"/templates/{self._name(name)}/raw")
+
+    def load_all(self):
+        for template in json.loads(self._get("/templates")):
+            yield template["name"], template, None
+
+    def names(self):
+        return [name for name, _, _ in self.load_all()]
+
+    def write(self, name, text, must_exist):
+        self._request("PUT" if must_exist else "POST", f"/templates/{self._name(name)}", text.encode("utf-8"))
+        return f"{self.url}/templates/{name}"
+
+    def remove(self, name):
+        self._request("DELETE", f"/templates/{self._name(name)}")
+        return f"{self.url}/templates/{name}"
+
+
+def open_store():
+    url = os.environ.get("QUICK_PROMPT_URL")
+    return RemoteStore(url) if url else TemplateStore()
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -400,7 +465,8 @@ def cmd_show(store, args):
         print(json.dumps(store.load(args.name), indent=2))
     else:
         store.load(args.name)  # validates
-        print(store.path(args.name).read_text(encoding="utf-8"), end="")
+        raw = store.raw(args.name) if isinstance(store, RemoteStore) else store.path(args.name).read_text(encoding="utf-8")
+        print(raw, end="")
 
 
 def cmd_render(store, args):
@@ -501,7 +567,7 @@ def build_parser():
 def main(argv=None):
     try:
         args = build_parser().parse_args(argv)
-        args.func(TemplateStore(), args)
+        args.func(open_store(), args)
         return EXIT_OK
     except QuickPromptError as exc:
         print(exc.to_json(), file=sys.stderr)

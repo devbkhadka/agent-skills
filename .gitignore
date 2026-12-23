@@ -24,3 +24,6 @@ dev-plans/
 ideas.md
 plan-docs/
 CONTINUE-PLANNER-BUILD.md
+
+# Local-only service registry (port block, internal infrastructure)
+services.md
