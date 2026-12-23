@@ -13,6 +13,7 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 desk_src="${AGENT_DESK_SRC:-$HOME/projects/tools/agent-desk}"
+toolgate_src="${TOOLGATE_SRC:-$HOME/projects/tools/toolgate}"
 # Skills that need the Mac (mac-scheduler/Redis, Herdr panes driving host terminals).
 EXCLUDE="${EXCLUDE:-scheduler terminal-agent-runner agent-herder}"
 
@@ -83,6 +84,17 @@ if [ -f "$desk_src/dist/delivery/cli/main.js" ]; then
       chmod +x "$HOME/.local/bin/agent-desk"'
 else
   echo "agent-desk CLI not found at $desk_src (set AGENT_DESK_SRC); skipping" >&2
+fi
+
+if [ -f "$toolgate_src/packages/cli/bin/toolgate.mjs" ]; then
+  echo "Installing toolgate CLI from $toolgate_src"
+  docker exec -i "$container" bash -c '
+    set -e
+    mkdir -p "$HOME/.local/bin"
+    cat > "$HOME/.local/bin/toolgate"
+    chmod +x "$HOME/.local/bin/toolgate"' < "$toolgate_src/packages/cli/bin/toolgate.mjs"
+else
+  echo "toolgate CLI not found at $toolgate_src (set TOOLGATE_SRC); skipping" >&2
 fi
 
 docker exec "$container" bash -c '
